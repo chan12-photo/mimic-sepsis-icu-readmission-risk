@@ -36,8 +36,6 @@ COHORT_BASE = ROOT / "data" / "interim" / "cohort_base.csv"
 TABLES_DIR = ROOT / "outputs" / "tables"
 FIG_DIR = ROOT / "outputs" / "figures" / "exp1_1"
 REPORTS_DIR = ROOT / "reports"
-for d in (TABLES_DIR, FIG_DIR, REPORTS_DIR):
-    d.mkdir(parents=True, exist_ok=True)
 
 SEED = 20260512
 N_SPLITS = 5
@@ -149,6 +147,11 @@ def classify_group(col: str) -> str:
 # ---------------------------------------------------------------------------
 # Data prep
 # ---------------------------------------------------------------------------
+def ensure_output_dirs() -> None:
+    for directory in (TABLES_DIR, FIG_DIR, REPORTS_DIR):
+        directory.mkdir(parents=True, exist_ok=True)
+
+
 def load_data() -> pd.DataFrame:
     df = pd.read_csv(MODELING_TABLE)
     # Composite outcome
@@ -739,6 +742,7 @@ def fig_calibration(y: np.ndarray, prob: np.ndarray, brier: float, model_name: s
 # Main pipeline
 # ---------------------------------------------------------------------------
 def main() -> None:
+    ensure_output_dirs()
     print("[1/8] Loading data...")
     df_raw = load_data()
     print(f"  modeling_table rows: {len(df_raw)}")
