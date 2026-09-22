@@ -1,0 +1,13 @@
+metric,value
+model_rows,26902.0
+unique_subjects,22113.0
+readmission_72h_positive,1744.0
+death_72h_positive,526.0
+composite_positive,2207.0
+composite_prevalence,0.08203851014794439
+observation_issue_flag_rows,10407.0
+possible_planned_readmission_flag_rows,903.0
+possible_transfer_continuation_flag_rows,533.0
+clean_sensitivity_rows,16110.0
+clean_sensitivity_positive,767.0
+clean_sensitivity_prevalence,0.04761018001241465

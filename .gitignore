@@ -1,0 +1,35 @@
+# macOS / editor noise
+.DS_Store
+.idea/
+.vscode/
+__pycache__/
+*.py[cod]
+
+# Local environments
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# Credentialed or patient-level data must stay local
+*.zip
+*.csv
+*.parquet
+*.feather
+*.pkl
+*.joblib
+data/raw/
+data/interim/
+data/processed/
+new_data/
+
+# Allow public-safe aggregate metadata tables
+!data/schema/
+!data/schema/*.csv
+!reports/tables/
+!reports/tables/*.csv
+
+# Generated figures/reports can be rebuilt
+outputs/
+reports/generated/

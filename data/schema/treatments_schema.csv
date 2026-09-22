@@ -1,0 +1,15 @@
+column_name,dtype,role,missing_rate,n_unique
+subject_id,int64,identifier,0.0,19810
+hadm_id,int64,identifier,0.0,56455
+stay_id,float64,identifier,0.242845,24271
+drug,object,metadata_or_feature,0.757155,135
+starttime,object,timestamp,0.000832,1051057
+stoptime,object,timestamp,0.757941,192561
+endtime,object,timestamp,0.242845,908463
+itemid,float64,metadata_or_feature,0.242845,14
+amount,float64,metadata_or_feature,0.242845,433080
+amountuom,object,metadata_or_feature,0.242845,3
+rate,float64,metadata_or_feature,0.3981,353364
+route,object,metadata_or_feature,0.757157,36
+time_to_antibiotic,float64,timestamp,0.860324,48701
+category,object,metadata_or_feature,0.0,3
