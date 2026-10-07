@@ -11,6 +11,10 @@ A row gets no label, and is dropped from modeling, in two cases:
 
 In the team's final run this left 26,902 of 31,174 index stays.
 
+### Known issue in the label query
+
+The label query takes the admission's second ICU stay overall as the "next" stay. If sepsis first appears on an admission's second or later ICU stay, that stay is compared with itself or an earlier stay, gets a negative gap, and is dropped. In practice, then, the modeled stays are first ICU stays of an admission that meet Sepsis-3. This is left unchanged because the reported results were produced with this logic. A fix would pick the first ICU stay that starts after the index discharge.
+
 ## Outcome
 
 The outcome is a composite: ICU readmission or death within 72 hours of index ICU discharge.
@@ -41,7 +45,7 @@ The modeling script reports counts with and without these flags. The team's sepa
 
 ## Features
 
-All features come from the 24 hours before ICU discharge. Some 48-hour versions are extracted but not used.
+Nearly all features come from the 24 hours before ICU discharge. Two can be earlier in the stay: `sepsis3_sofa_score`, which is the SOFA score at Sepsis-3 onset, and `urine_output_last_value`, which is the last urine-output record of the stay. No feature uses data after discharge. Some 48-hour versions are extracted but not used.
 
 | Family | Contents |
 |---|---|

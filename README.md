@@ -2,12 +2,12 @@
 
 **English** · [한국어](README.ko.md)
 
-Ranking adult sepsis patients by their risk of ICU readmission or death within 72 hours of ICU discharge, using only the last 24 hours of EHR data before discharge (MIMIC-IV).
+Ranking adult sepsis patients by their risk of ICU readmission or death within 72 hours of ICU discharge, using only EHR data recorded before discharge, mostly from the final 24 hours (MIMIC-IV).
 
 `Python` `SQL (BigQuery)` `pandas` `scikit-learn` `XGBoost` · Four-person team capstone, Sungkyunkwan University, spring 2026
 
 - **Top 10% of risk scores held 33.4% of all events.** Their event rate was 27.4%, 3.3 times the 8.2% base rate.
-- **The final model is calibrated logistic regression**, chosen over a slightly stronger XGBoost because its probabilities are trustworthy (Brier 0.069 vs. 0.146) and a clinician judged its top features clinically interpretable.
+- **The final model is calibrated logistic regression**, chosen over a slightly stronger XGBoost because it was better calibrated in this run (Brier 0.069 vs. 0.146) and a clinician judged its top features clinically interpretable.
 - **26,902 ICU discharges from 22,113 patients.** Features are cut at ICU discharge time, and results held under a patient-grouped split (difference ≤ 0.004).
 
 <picture>
@@ -41,9 +41,9 @@ Team final run, stratified 5-fold cross-validation.
 
 ## What the pipeline does
 
-- **Cohort.** BigQuery SQL builds the cohort from MIMIC-IV v3.1. Adult patients' first sepsis-3 ICU stay in each hospital admission is the index stay. Of 31,174 such stays, 26,902 had a usable label; patients who died in the ICU were removed.
+- **Cohort.** BigQuery SQL builds the cohort from MIMIC-IV v3.1. The index stay is an adult patient's first ICU stay that meets Sepsis-3 in each hospital admission. Of 31,174 such stays, 26,902 had a usable label; patients who died in the ICU were removed. Because of how the label query picks the next stay (see [methodology](docs/methodology.md#known-issue-in-the-label-query)), admissions where sepsis first appears on a later ICU stay also drop out, so in practice the modeled stays are first ICU stays of an admission.
 - **Outcome.** ICU readmission or death within 72 hours (4,320 minutes) of discharge. There were 2,207 events: 1,681 readmissions only, 463 deaths only, and 63 both. Readmissions are counted within the same hospitalization, and deaths are in-hospital deaths.
-- **Features.** There are 115: 58 baseline features (vitals, labs, demographics, severity) and 57 marker features (SOFA components, lactate and blood gases, treatment intensity, test-ordering patterns). All are taken from the 24 hours before discharge. Infusions running across the discharge time are cut at discharge, and IDs and outcome-related fields are excluded.
+- **Features.** There are 115: 58 baseline features (vitals, labs, demographics, severity) and 57 marker features (SOFA components, lactate and blood gases, treatment intensity, test-ordering patterns). Nearly all come from the 24 hours before discharge; the Sepsis-3 SOFA score (at sepsis onset) and the last urine-output value can be from earlier in the stay. Nothing after discharge is used. Infusions running across the discharge time are cut at discharge, and IDs and outcome-related fields are excluded.
 - **Validation.** Imputation and scaling are fit inside each fold.
 
 ## Limitations

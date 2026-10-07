@@ -6,7 +6,7 @@ This model is a retrospective risk-stratification experiment for portfolio and r
 
 ## Target Population
 
-Adult MIMIC-IV sepsis ICU stays, using the first ICU stay within a hospital admission as the index stay.
+Adult MIMIC-IV ICU stays meeting Sepsis-3. In practice the modeled index stay is the first ICU stay of a hospital admission (see the known issue in `methodology.md`).
 
 ## Prediction Target
 
@@ -14,7 +14,7 @@ Composite endpoint: ICU readmission within 72 hours or death within 72 hours aft
 
 ## Inputs
 
-Pre-discharge 24-hour features from vitals, labs, SOFA/GCS, treatments, urine output, and measurement-process indicators.
+Pre-discharge features, mostly from the final 24 hours: vitals, labs, SOFA/GCS, treatments, urine output, and measurement-process indicators.
 
 ## Validation Design
 
