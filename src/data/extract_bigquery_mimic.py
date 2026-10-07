@@ -1,3 +1,11 @@
+"""Extract the sepsis ICU discharge cohort, 72-hour labels, and pre-discharge features from MIMIC-IV.
+
+Runs BigQuery queries against PhysioNet's MIMIC-IV v3.1 datasets and writes row-level CSVs under
+data/interim and data/processed (both git-ignored). Every feature uses only data recorded at or
+before the index ICU discharge time.
+
+Requires PhysioNet credentialing and MIMIC_BILLING_PROJECT set to a Google Cloud billing project.
+"""
 from __future__ import annotations
 
 import math
@@ -10,7 +18,6 @@ import pandas as pd
 from google.cloud import bigquery
 
 
-PROJECT_TITLE = "MIMIC-IV 기반 패혈증 ICU 환자의 72시간 이내 ICU 재입원과 퇴실 시점 잔존 위험 신호 분석"
 BILLING_PROJECT = os.getenv("MIMIC_BILLING_PROJECT")
 DATASET_HOSP = "physionet-data.mimiciv_3_1_hosp"
 DATASET_ICU = "physionet-data.mimiciv_3_1_icu"
@@ -41,9 +48,6 @@ MISSINGNESS_CSV = OUTPUT_TABLE_DIR / "modeling_table_missingness.csv"
 LABEL_DIST_CSV = OUTPUT_TABLE_DIR / "label_distribution.csv"
 
 EXTRACTION_LOG_MD = REPORTS_DIR / "extraction_log.md"
-EXTRACTION_SUMMARY_MD = REPORTS_DIR / "extraction_summary.md"
-HANDOFF_MD = REPORTS_DIR / "handoff_step2B_extraction.md"
-SLIDES_HTML = REPORTS_DIR / "slides_step2_data_extraction.html"
 
 SQL_01 = SQL_DIR / "01_create_cohort_base.sql"
 SQL_02 = SQL_DIR / "02_create_readmission_label_72h.sql"
@@ -1256,8 +1260,7 @@ def build_extraction_log(records: List[Dict[str, object]]) -> str:
     lines = [
         "# Extraction Log",
         "",
-        f"- 실행 시각: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-        f"- billing project: `{BILLING_PROJECT}`",
+        f"- run at: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         f"- source datasets: `{DATASET_HOSP}`, `{DATASET_ICU}`, `{DATASET_DERIVED}`",
         "",
         "| query | output | dry run bytes | dry run size | rows | status |",
@@ -1275,350 +1278,6 @@ def build_extraction_log(records: List[Dict[str, object]]) -> str:
             )
         )
     return "\n".join(lines) + "\n"
-
-
-def build_extraction_summary(
-    tables: Dict[str, pd.DataFrame],
-    modeling_df: pd.DataFrame,
-    missingness_df: pd.DataFrame,
-    records: List[Dict[str, object]],
-) -> str:
-    cohort_size = len(tables["cohort_base"])
-    eligible_size = len(modeling_df)
-    label_pos = int((modeling_df["readmission_72h"] == 1).sum())
-    label_neg = int((modeling_df["readmission_72h"] == 0).sum())
-    high_missing = missingness_df[missingness_df["missing_pct"] >= 30]["column_name"].tolist()[:20]
-
-    lines = [
-        "# Extraction Summary",
-        "",
-        "## 개요",
-        f"- 프로젝트 제목: {PROJECT_TITLE}",
-        "- primary outcome: ICU readmission",
-        "- label definition: first ICU discharge followed by ICU readmission within 72 hours in the same `hadm_id`",
-        "- feature window: `ICU outtime` 이전 24시간, 48시간, 그리고 전체 ICU stay 요약",
-        "- index cohort: 같은 `hadm_id` 내 첫 ICU stay 자체가 `sepsis3-positive`인 성인 환자",
-        "",
-        "## 생성 파일",
-        f"- `{COHORT_CSV.relative_to(ROOT)}`",
-        f"- `{LABEL_CSV.relative_to(ROOT)}`",
-        f"- `{VITALS_24H_CSV.relative_to(ROOT)}`",
-        f"- `{VITALS_48H_CSV.relative_to(ROOT)}`",
-        f"- `{LABS_24H_CSV.relative_to(ROOT)}`",
-        f"- `{LABS_48H_CSV.relative_to(ROOT)}`",
-        f"- `{SOFA_CSV.relative_to(ROOT)}`",
-        f"- `{TREATMENT_CSV.relative_to(ROOT)}`",
-        f"- `{URINE_CSV.relative_to(ROOT)}`",
-        f"- `{VENT_VASO_CSV.relative_to(ROOT)}`",
-        f"- `{MODELING_CSV.relative_to(ROOT)}`",
-        "",
-        "## 핵심 결과",
-        f"- cohort_base row 수: `{cohort_size:,}`",
-        f"- modeling table row 수(label non-null): `{eligible_size:,}`",
-        f"- 72시간 ICU 재입원 양성 수: `{label_pos:,}`",
-        f"- 72시간 ICU 재입원 음성 수: `{label_neg:,}`",
-        f"- 양성 비율: `{(label_pos / eligible_size * 100):.2f}%`" if eligible_size else "- 양성 비율: `0.00%`",
-        "",
-        "## 임상적 근거 표",
-        "| feature group | 왜 추출하는가 | 근거 상태 |",
-        "|---|---|---|",
-        "| vitals | 혈역학·호흡·체온 회복 부족 신호를 보기 위해 추출한다. 퇴실 직전 평균값보다 마지막 값과 극값, 측정 빈도도 함께 남긴다. | 근거 확인 필요 |",
-        "| lactate / ABG | 조직 저관류, 산염기 상태, 산소화 이상을 시사할 수 있어 퇴실 시점 잔존 위험 신호 후보로 남긴다. 선택적 측정 편향 가능성을 함께 본다. | 근거 확인 필요 |",
-        "| chemistry / CBC / coagulation / bilirubin | 신기능, 전해질, 응고계, 간기능, 염증 반응 회복 여부를 요약하기 위해 추출한다. | 근거 확인 필요 |",
-        "| SOFA / GCS | 장기부전 잔존 정도와 신경학적 회복 상태를 퇴실 직전 창으로 요약하기 위해 사용한다. | 근거 확인 필요 |",
-        "| antibiotics / fluid / vasopressor / ventilation / RRT / urine output | 치료 강도 자체가 적응증 편향을 가질 수 있지만, 퇴실 전에도 자원 의존성이 남아 있는지 보기 위해 marker로 보존한다. | 근거 확인 필요 |",
-        "",
-        "## 데이터 품질 이슈",
-        "- `possible_planned_readmission_flag`는 procedure/service proximity heuristic이라 완전한 planned/unplanned 분리는 아니다.",
-        "- `antibiotic_any_*`는 처방명 정규식과 route 제외 규칙 기반이다. 실제 투여와 완전히 동일하지 않다.",
-        "- `fluid_input_total_*`는 `inputevents`의 fluid category를 사용했고, window 안 겹침 시간에 비례해 부분 배분했다.",
-        "- `urine_output_*`는 absence를 자동으로 0으로 두지 않고 `measured_flag`를 같이 남겼다.",
-        "- 고결측 후보 상위 컬럼: " + (", ".join(high_missing) if high_missing else "없음"),
-        "",
-        "## 검증",
-        "- `cohort_base`, 각 feature table, final modeling table 모두 `subject_id + hadm_id + index_stay_id` 중복 여부를 확인했다.",
-        "- feature query는 모두 `charttime/starttime/endtime <= index ICU outtime` 조건을 사용해 post-discharge leakage를 차단했다.",
-        "- final modeling table은 `readmission_72h IS NOT NULL`인 index stay만 포함했다.",
-        "",
-        "## Query Cost",
-        "| query | dry run size | rows |",
-        "|---|---:|---:|",
-    ]
-    for record in records:
-        lines.append(
-            f"| {record['name']} | {record['dry_size']} | {record.get('rows', '')} |"
-        )
-
-    lines.extend(
-        [
-            "",
-            "## handoff summary",
-            "1. 이번 단계에서 한 일",
-            "BigQuery 원본에서 sepsis ICU 첫 stay cohort, 72시간 ICU 재입원 label, 퇴실 전 vitals/labs/SOFA/treatment features, 최종 modeling table을 순차 추출했다.",
-            "",
-            "2. 생성/수정한 파일",
-            f"`{COHORT_CSV.relative_to(ROOT)}`",
-            f"`{LABEL_CSV.relative_to(ROOT)}`",
-            f"`{VITALS_24H_CSV.relative_to(ROOT)}`",
-            f"`{VITALS_48H_CSV.relative_to(ROOT)}`",
-            f"`{LABS_24H_CSV.relative_to(ROOT)}`",
-            f"`{LABS_48H_CSV.relative_to(ROOT)}`",
-            f"`{SOFA_CSV.relative_to(ROOT)}`",
-            f"`{TREATMENT_CSV.relative_to(ROOT)}`",
-            f"`{URINE_CSV.relative_to(ROOT)}`",
-            f"`{VENT_VASO_CSV.relative_to(ROOT)}`",
-            f"`{MODELING_CSV.relative_to(ROOT)}`",
-            f"`{SCHEMA_CSV.relative_to(ROOT)}`",
-            f"`{MISSINGNESS_CSV.relative_to(ROOT)}`",
-            f"`{LABEL_DIST_CSV.relative_to(ROOT)}`",
-            f"`{EXTRACTION_LOG_MD.relative_to(ROOT)}`",
-            f"`{EXTRACTION_SUMMARY_MD.relative_to(ROOT)}`",
-            f"`{HANDOFF_MD.relative_to(ROOT)}`",
-            f"`{SLIDES_HTML.relative_to(ROOT)}`",
-            f"`{SQL_01.relative_to(ROOT)}`",
-            f"`{SQL_02.relative_to(ROOT)}`",
-            f"`{SQL_03.relative_to(ROOT)}`",
-            f"`{SQL_04.relative_to(ROOT)}`",
-            f"`{SQL_05.relative_to(ROOT)}`",
-            f"`{SQL_06.relative_to(ROOT)}`",
-            f"`{SQL_07.relative_to(ROOT)}`",
-            "",
-            "3. 핵심 결과",
-            f"모델링 가능한 index ICU stay는 `{eligible_size:,}`건이며, 그중 72시간 이내 ICU 재입원 양성은 `{label_pos:,}`건, 음성은 `{label_neg:,}`건이다.",
-            "",
-            "4. 의학적 근거가 필요한 판단",
-            "72시간 window의 최종 정당화, planned readmission heuristic의 임상적 수용 범위, 치료강도 변수를 risk factor가 아니라 marker로 해석하는 방식은 추가 근거 정리가 필요하다.",
-            "",
-            "5. 데이터 품질 이슈",
-            "planned readmission 구분 불완전, antibiotic/fluid heuristic 사용, urine output 결측과 무측정 구분 필요, ABG/응고계/bilirubin 계열의 선택적 측정 편향 가능성이 남아 있다.",
-            "",
-            "6. 다음 단계에서 해야 할 일",
-            "이 modeling table 기준으로 EDA를 진행하되, `possible_planned_readmission_flag`, `possible_transfer_continuation_flag`, `observation_issue_flag`를 sensitivity analysis 층으로 분리해 재입원군과 비재입원군을 비교해야 한다.",
-        ]
-    )
-    return "\n".join(lines) + "\n"
-
-
-def build_handoff_md(modeling_df: pd.DataFrame, tables: Dict[str, pd.DataFrame], missingness_df: pd.DataFrame) -> str:
-    eligible_size = len(modeling_df)
-    label_pos = int((modeling_df["readmission_72h"] == 1).sum())
-    label_neg = int((modeling_df["readmission_72h"] == 0).sum())
-    high_missing = missingness_df[missingness_df["missing_pct"] >= 30]["column_name"].tolist()[:12]
-    extracted_files = [
-        "data/interim/cohort_base.csv",
-        "data/interim/icu_readmission_label_72h.csv",
-        "data/interim/discharge_window_vitals_24h.csv",
-        "data/interim/discharge_window_vitals_48h.csv",
-        "data/interim/discharge_window_labs_24h.csv",
-        "data/interim/discharge_window_labs_48h.csv",
-        "data/interim/discharge_window_sofa.csv",
-        "data/interim/discharge_window_treatments.csv",
-        "data/interim/urine_output_features.csv",
-        "data/interim/ventilation_vasopressor_features.csv",
-        "data/processed/modeling_table_72h_readmission.csv",
-    ]
-
-    lines = [
-        "# Step2B BigQuery Extraction Handoff",
-        "",
-        "PROJECT_STATE:",
-        "- current_step: step2B_bigquery_data_extraction",
-        f"- project_title: {PROJECT_TITLE}",
-        "- primary_outcome: ICU readmission",
-        "- label_definition: first ICU discharge followed by next ICU stay within 72 hours in the same hadm; ICU death excluded from usable label and planned return flagged heuristically",
-        f"- extracted_files: {', '.join(extracted_files)}",
-        f"- cohort_size: {len(tables['cohort_base'])}",
-        f"- readmission_72h_positive_count: {label_pos}",
-        f"- readmission_72h_negative_count: {label_neg}",
-        f"- label_distribution: positive {label_pos}/{eligible_size} ({(label_pos / eligible_size * 100):.2f}%)" if eligible_size else "- label_distribution: n/a",
-        "- feature_windows_created: vitals/labs 24h and 48h; SOFA/GCS 24h and 48h; treatments ICU-wide plus 24h/48h",
-        "- major_features_created: vitals summary, labs summary, SOFA summary, GCS summary, antibiotics, fluid input, urine output, ventilation, vasopressor, RRT",
-        f"- high_missingness_features: {', '.join(high_missing) if high_missing else 'none_above_30pct'}",
-        "- timestamp_leakage_check_result: all extraction SQL explicitly restricts source timestamps to <= index ICU outtime; final table built only from those pre-discharge summaries",
-        "- known_data_limitations: planned readmission heuristic only partial; antibiotics are prescription-based; fluid categories are heuristic; selective measurement bias remains for ABG/coagulation/bilirubin",
-        "- files_created: reports/extraction_summary.md, reports/extraction_log.md, reports/handoff_step2B_extraction.md, reports/slides_step2_data_extraction.html, sql/01-07, outputs/tables/modeling_table_schema.csv, outputs/tables/modeling_table_missingness.csv, outputs/tables/label_distribution.csv",
-        "- next_step_prompt_should_reflect: use the new 72h ICU readmission modeling table for EDA only; compare readmission vs non-readmission groups using pre-discharge features and keep planned/transfer-continuation flags as sensitivity strata",
-        "",
-        "## handoff summary",
-        "1. 이번 단계에서 한 일",
-        "BigQuery에서 실제 분석용 cohort, label, pre-discharge feature table, final modeling table을 추출했다.",
-        "",
-        "2. 생성/수정한 파일",
-        "`data/interim/cohort_base.csv`",
-        "`data/interim/icu_readmission_label_72h.csv`",
-        "`data/interim/discharge_window_vitals_24h.csv`",
-        "`data/interim/discharge_window_vitals_48h.csv`",
-        "`data/interim/discharge_window_labs_24h.csv`",
-        "`data/interim/discharge_window_labs_48h.csv`",
-        "`data/interim/discharge_window_sofa.csv`",
-        "`data/interim/discharge_window_treatments.csv`",
-        "`data/interim/urine_output_features.csv`",
-        "`data/interim/ventilation_vasopressor_features.csv`",
-        "`data/processed/modeling_table_72h_readmission.csv`",
-        "`outputs/tables/modeling_table_schema.csv`",
-        "`outputs/tables/modeling_table_missingness.csv`",
-        "`outputs/tables/label_distribution.csv`",
-        "`reports/extraction_summary.md`",
-        "`reports/handoff_step2B_extraction.md`",
-        "`reports/extraction_log.md`",
-        "`reports/slides_step2_data_extraction.html`",
-        "",
-        "3. 핵심 결과",
-        f"label이 유효한 modeling row는 `{eligible_size:,}`건이며, 72시간 ICU 재입원 양성 `{label_pos:,}`건, 음성 `{label_neg:,}`건으로 정리됐다.",
-        "",
-        "4. 의학적 근거가 필요한 판단",
-        "72시간 기준, 치료강도 변수 해석, planned readmission heuristic 사용 범위는 추가 근거 정리가 필요하다.",
-        "",
-        "5. 데이터 품질 이슈",
-        "planned/unplanned 완전 분리 불가, medication/fluids heuristic, selective measurement bias, shortened follow-up cases 존재.",
-        "",
-        "6. 다음 단계에서 해야 할 일",
-        "새 modeling table 기반 EDA를 진행하고, 관찰창 이슈와 planned/transfer continuation flag를 분리해 민감도 분석을 설계해야 한다.",
-    ]
-    return "\n".join(lines) + "\n"
-
-
-def build_slides_html() -> str:
-    return """<!DOCTYPE html>
-<html lang="ko">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Step2 Data Extraction</title>
-  <style>
-    :root {
-      --bg: #f5efe4;
-      --paper: #fffaf0;
-      --ink: #1d2a33;
-      --accent: #8c3b2a;
-      --accent-2: #365c62;
-      --line: #d8c9af;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: "Pretendard", "Noto Sans KR", sans-serif;
-      color: var(--ink);
-      background:
-        radial-gradient(circle at top left, rgba(140,59,42,0.12), transparent 30%),
-        radial-gradient(circle at bottom right, rgba(54,92,98,0.12), transparent 28%),
-        var(--bg);
-    }
-    .deck {
-      width: min(1120px, 92vw);
-      margin: 32px auto 48px;
-      display: grid;
-      gap: 22px;
-    }
-    .slide {
-      background: linear-gradient(180deg, rgba(255,250,240,0.98), rgba(250,245,235,0.98));
-      border: 1px solid var(--line);
-      border-radius: 24px;
-      padding: 34px 38px;
-      box-shadow: 0 18px 40px rgba(42, 31, 20, 0.08);
-      min-height: 360px;
-    }
-    h1 {
-      margin: 0 0 10px;
-      font-size: 2rem;
-      letter-spacing: -0.04em;
-    }
-    h2 {
-      margin: 0 0 18px;
-      color: var(--accent);
-      font-size: 1.18rem;
-      font-weight: 700;
-    }
-    p, li {
-      font-size: 1rem;
-      line-height: 1.6;
-    }
-    ul {
-      padding-left: 22px;
-      margin: 0;
-    }
-    .visual {
-      margin-top: 22px;
-      padding: 18px 20px;
-      border-radius: 18px;
-      background: rgba(54, 92, 98, 0.08);
-      border-left: 5px solid var(--accent-2);
-      font-size: 0.96rem;
-      line-height: 1.6;
-    }
-  </style>
-</head>
-<body>
-  <main class="deck">
-    <section class="slide">
-      <h1>왜 기존 CSV로는 부족했는가</h1>
-      <h2>기존 추출본은 현재 연구 질문의 label과 완전히 일치하지 않았다</h2>
-      <ul>
-        <li>기존 CSV는 hospital readmission 중심으로 만들어져 있어 ICU readmission 72시간 label과 다르다.</li>
-        <li>cohort, timeseries, treatments 사이 버전 불일치와 정합성 이슈가 있었다.</li>
-        <li>퇴실 전 24시간·48시간 창 기준 feature를 다시 정의하려면 원본 구조를 직접 다시 봐야 했다.</li>
-      </ul>
-      <div class="visual">핵심 전환: 기존 파일 재사용보다 BigQuery 원본을 기준으로 label과 feature window를 다시 고정하는 쪽이 leakage와 해석 오류를 줄인다.</div>
-    </section>
-    <section class="slide">
-      <h1>왜 BigQuery 원본 구조를 다시 봐야 하는가</h1>
-      <h2>index ICU stay, 다음 ICU stay, pre-discharge event를 같은 기준으로 묶어야 한다</h2>
-      <ul>
-        <li>`icustays`로 같은 `hadm_id` 안의 첫 ICU stay와 다음 ICU stay를 계산한다.</li>
-        <li>`sepsis3`로 첫 ICU stay 자체가 sepsis-positive인지 고정한다.</li>
-        <li>vitals, labs, SOFA, treatment는 모두 `index ICU outtime` 이전으로 잘라서 요약한다.</li>
-      </ul>
-      <div class="visual">원본 구조 확인 덕분에 `derived.coagulation`, `derived.enzyme`, `derived.urine_output` 같은 실제 사용 가능한 파생 테이블도 반영할 수 있었다.</div>
-    </section>
-    <section class="slide">
-      <h1>우리가 새로 추출할 데이터 묶음</h1>
-      <h2>한 번에 합치지 않고 주제별 중간 파일로 분리했다</h2>
-      <ul>
-        <li>cohort base: 기본 key, 시간, sepsis 정보, ICU 사망 flag</li>
-        <li>label: 72시간 ICU 재입원 여부와 planned/transfer continuation heuristic flag</li>
-        <li>vitals/labs/SOFA: 24h, 48h 요약</li>
-        <li>treatments: antibiotics, fluid, urine output, ventilation, vasopressor, RRT</li>
-        <li>final modeling table: index stay 1행 기준 wide table</li>
-      </ul>
-      <div class="visual">중간 파일 분리는 오류 위치를 빠르게 찾고, 나중에 특정 feature group만 다시 추출할 수 있게 해준다.</div>
-    </section>
-    <section class="slide">
-      <h1>ICU 재입원 label 생성 흐름</h1>
-      <h2>첫 ICU 퇴실 이후 같은 입원 안에서 다음 ICU stay를 찾는다</h2>
-      <ul>
-        <li>같은 `hadm_id` 내 첫 ICU stay를 index로 정의한다.</li>
-        <li>같은 `hadm_id`의 두 번째 ICU stay `intime`과 index `outtime` 차이를 계산한다.</li>
-        <li>72시간 이내면 양성, 아니면 음성으로 둔다.</li>
-        <li>단, ICU death, 72시간 내 병원 퇴원, 매우 짧은 gap, 시술 인접 재입실은 flag로 별도 남긴다.</li>
-      </ul>
-      <div class="visual">이 label은 outcome 정의 자체보다 이후 EDA에서 어떤 환자를 sensitivity analysis로 따로 볼지 정하는 역할도 한다.</div>
-    </section>
-    <section class="slide">
-      <h1>퇴실 전 feature window 구조</h1>
-      <h2>핵심 원칙은 outtime 이전 정보만 사용한다는 점이다</h2>
-      <ul>
-        <li>24시간 창: 퇴실 직전 변화와 마지막 상태를 본다.</li>
-        <li>48시간 창: 더 완만한 회복 흐름과 반복 이상을 본다.</li>
-        <li>ICU 전체 stay 요약: 치료 의존성과 누적 자원 사용을 본다.</li>
-        <li>short stay는 `icu_intime` 기준으로 창 시작을 잘라 leakage 없이 유지한다.</li>
-      </ul>
-      <div class="visual">모든 SQL은 `charttime/starttime/endtime <= index ICU outtime`를 강제해 post-discharge data 혼입을 막는다.</div>
-    </section>
-    <section class="slide">
-      <h1>다음 단계에서 할 EDA</h1>
-      <h2>이제는 추출 품질을 먼저 확인하고 그다음 군 비교로 넘어간다</h2>
-      <ul>
-        <li>72시간 readmission 양성/음성 분포와 cohort 제외 row를 먼저 점검한다.</li>
-        <li>결측률과 측정 빈도가 높은 변수, 낮은 변수를 나눠 본다.</li>
-        <li>planned/transfer continuation flag가 있는 양성 사례를 sensitivity layer로 분리한다.</li>
-        <li>잔존 위험 신호 해석은 퇴실 전 feature만으로 진행한다.</li>
-      </ul>
-      <div class="visual">다음 EDA의 목적은 성능 실험이 아니라, 재입원군의 pre-discharge pattern이 어떤 변수 묶음에서 가장 먼저 드러나는지 확인하는 것이다.</div>
-    </section>
-  </main>
-</body>
-</html>
-"""
 
 
 def main() -> None:
@@ -1672,12 +1331,6 @@ def main() -> None:
     save_csv(label_dist_df, LABEL_DIST_CSV)
 
     EXTRACTION_LOG_MD.write_text(build_extraction_log(records), encoding="utf-8")
-    EXTRACTION_SUMMARY_MD.write_text(
-        build_extraction_summary(tables, modeling_df, missingness_df, records),
-        encoding="utf-8",
-    )
-    HANDOFF_MD.write_text(build_handoff_md(modeling_df, tables, missingness_df), encoding="utf-8")
-    SLIDES_HTML.write_text(build_slides_html(), encoding="utf-8")
 
 
 if __name__ == "__main__":

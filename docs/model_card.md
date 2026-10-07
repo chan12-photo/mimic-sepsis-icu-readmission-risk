@@ -18,7 +18,11 @@ Pre-discharge 24-hour features from vitals, labs, SOFA/GCS, treatments, urine ou
 
 ## Validation Design
 
-Five-fold grouped cross-validation by `subject_id`.
+Team final run: stratified 5-fold cross-validation, with a patient-grouped (`subject_id`) comparison. The reorganized script in this repository uses `StratifiedGroupKFold(subject_id)`.
+
+## Performance (team final run)
+
+Stratified 5-fold CV on 26,902 index discharges (prevalence 8.20%). Calibrated logistic regression: AUROC 0.713, AUPRC 0.265, Brier 0.069; the top 10% of scores contained 33.4% of events. A patient-grouped split changed results by at most 0.004. For readmission alone, excluding suspected planned or transfer readmissions, AUPRC was 0.048 at 3.04% prevalence. See the README for the full table.
 
 ## Main Risks
 

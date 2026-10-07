@@ -1,6 +1,6 @@
 # Review Checklist
 
-This checklist records the portfolio-focused review performed before publication.
+This checklist records the checks made before publishing this repository.
 
 ## Data Safety
 
@@ -31,5 +31,6 @@ This checklist records the portfolio-focused review performed before publication
 ## Remaining Limitations
 
 - Full result reproduction requires authorized MIMIC-IV access.
-- The local files supplied during review were not all from one perfectly versioned export.
+- The local export behind the aggregate audit tables was not a single versioned export, and it does not match the final cohort exactly (see `data_quality_review.md`).
+- The reported results come from the team's final run; this reorganized code has not been re-run end to end.
 - High-missingness lab and treatment features require cautious interpretation as markers rather than causal drivers.

@@ -15,7 +15,6 @@ BLOCKED_SUFFIXES = {
 
 BLOCKED_PATTERNS = [
     re.compile(re.escape(str(Path.home()))),
-    re.compile("starry" + "-tracker", re.IGNORECASE),
     re.compile(r"password\s*=", re.IGNORECASE),
     re.compile(r"secret\s*=", re.IGNORECASE),
     re.compile(r"token\s*=", re.IGNORECASE),

@@ -11,6 +11,10 @@
 - Raw time-series stays matching cohort stays: True
 - Modeling stays not present in the local time-series/cohort files: 4,134
 
+## Relation to the final cohort
+
+The team's final run used 31,174 adult sepsis ICU discharges and 26,902 index discharges for modeling (2,207 events, 8.20%). The local `cohort_base.csv` used for the tables here has 24,739 rows, so it came from a different extraction than the final cohort. The modeling-table counts above (26,902 rows, 2,207 events) match the final run; the cohort and time-series files do not.
+
 ## Interpretation
 
 The source files are useful, but they should not be treated as one perfectly versioned export. The local time-series file and `cohort_base.csv` match each other exactly by stay count, while the modeling table contains additional stays and excludes some stays present in the time-series file. For a public portfolio, the repository therefore documents the final modeling design and keeps raw patient-level files out of version control.

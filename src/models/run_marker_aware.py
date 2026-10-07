@@ -1,6 +1,10 @@
-"""EXP1-1: Expanded Marker-Aware Risk Stratification Model.
+"""Marker-aware risk stratification for 72-hour ICU readmission or death after sepsis ICU discharge.
 
-MIMIC-IV sepsis ICU discharge cohort -> 72h ICU readmission OR death prediction.
+Reads the modeling table written by src/data/extract_bigquery_mimic.py, builds the 115-feature
+set (58 baseline + 57 marker features), compares logistic regression, a calibrated ridge
+classifier, XGBoost, and calibrated logistic regression with patient-grouped 5-fold CV, and writes
+aggregate tables and figures under outputs/ (git-ignored). "EXP1-1" in output names is the
+experiment ID used in the course project.
 """
 from __future__ import annotations
 
@@ -426,17 +430,20 @@ def make_calibrated_lr() -> Any:
     return CalibratedClassifierCV(base, cv=3, method="sigmoid")
 
 
-def top_k_metrics(y_true: np.ndarray, y_score: np.ndarray, k: float) -> tuple[float, float]:
+def top_k_metrics(y_true: np.ndarray, y_score: np.ndarray, k: float) -> tuple[float, float, float]:
+    """Event rate, lift over prevalence, and share of all events captured in the top k fraction."""
     n = len(y_true)
     if n == 0:
-        return np.nan, np.nan
+        return np.nan, np.nan, np.nan
     cutoff = max(int(np.ceil(k * n)), 1)
     order = np.argsort(-y_score)
     top = order[:cutoff]
     event_rate = float(y_true[top].mean())
     base = float(y_true.mean())
     lift = event_rate / base if base > 0 else np.nan
-    return event_rate, lift
+    total_events = float(y_true.sum())
+    capture = float(y_true[top].sum()) / total_events if total_events > 0 else np.nan
+    return event_rate, lift, capture
 
 
 def cross_validate(
@@ -474,9 +481,13 @@ def cross_validate(
         })
     fold_df = pd.DataFrame(fold_metrics)
     prev = float(y.mean())
-    t5, l5 = top_k_metrics(y.values, oof_prob, 0.05)
-    t10, l10 = top_k_metrics(y.values, oof_prob, 0.10)
-    t20, l20 = top_k_metrics(y.values, oof_prob, 0.20)
+    top_k = {}
+    for k in (0.05, 0.10, 0.15, 0.20):
+        rate, lift, capture = top_k_metrics(y.values, oof_prob, k)
+        pct = int(round(k * 100))
+        top_k[f"top{pct}_event_rate"] = rate
+        top_k[f"top{pct}_lift"] = lift
+        top_k[f"top{pct}_capture"] = capture
     return {
         "model_name": model_name,
         "n": len(y),
@@ -490,9 +501,7 @@ def cross_validate(
         "auprc_std": float(fold_df["auprc"].std()),
         "auprc_over_prevalence": float(fold_df["auprc"].mean() / prev) if prev > 0 else np.nan,
         "brier_mean": float(fold_df["brier"].mean()),
-        "top5_event_rate": t5, "top5_lift": l5,
-        "top10_event_rate": t10, "top10_lift": l10,
-        "top20_event_rate": t20, "top20_lift": l20,
+        **top_k,
         "oof_prob": oof_prob,
         "fold_metrics": fold_df,
     }
@@ -669,7 +678,7 @@ def fig_model_comparison(results_df: pd.DataFrame) -> None:
     colors = palette[: len(names)]
     axes[0].bar(names, results_df["auroc_mean"], yerr=results_df["auroc_std"],
                 color=colors, capsize=4)
-    for i, (m, s) in enumerate(zip(results_df["auroc_mean"], results_df["auroc_std"])):
+    for i, m in enumerate(results_df["auroc_mean"]):
         axes[0].text(i, m, f"{m:.3f}", ha="center", va="bottom", fontsize=10)
     axes[0].set_ylim(0, 1)
     axes[0].set_title("AUROC (5-fold CV)")
@@ -677,7 +686,7 @@ def fig_model_comparison(results_df: pd.DataFrame) -> None:
 
     axes[1].bar(names, results_df["auprc_mean"], yerr=results_df["auprc_std"],
                 color=colors, capsize=4)
-    for i, (m, s) in enumerate(zip(results_df["auprc_mean"], results_df["auprc_std"])):
+    for i, m in enumerate(results_df["auprc_mean"]):
         axes[1].text(i, m, f"{m:.3f}", ha="center", va="bottom", fontsize=10)
     axes[1].set_ylim(0, max(0.4, results_df["auprc_mean"].max() * 1.3))
     axes[1].set_title("AUPRC (5-fold CV)")
@@ -802,7 +811,7 @@ def main() -> None:
         axis=1,
     )
     gc_df.to_csv(TABLES_DIR / "exp1_1_group_comparison.csv", index=False)
-    print(f"  saved group comparison: outputs/tables/exp1_1_group_comparison.csv")
+    print("  saved group comparison: outputs/tables/exp1_1_group_comparison.csv")
 
     print("[3/8] Building marker-aware expanded feature set...")
     feats, feat_list_df = build_marker_aware_feature_set(df_raw)
@@ -851,7 +860,7 @@ def main() -> None:
         k: v for k, v in r.items() if k not in {"oof_prob", "fold_metrics"}
     } for r in all_results])
     results_df.to_csv(TABLES_DIR / "exp1_1_model_results.csv", index=False)
-    print(f"  saved model results: outputs/tables/exp1_1_model_results.csv")
+    print("  saved model results: outputs/tables/exp1_1_model_results.csv")
 
     # Calibration summary
     cal_summary_rows = []
@@ -884,8 +893,9 @@ def main() -> None:
     fig_marker_expansion(feat_list_df)
     fig_model_comparison(results_df)
 
-    # Primary risk-stratification model: pick highest AUPRC across all models.
-    primary = max(all_results, key=lambda r: r["auprc_mean"])
+    # Primary risk-stratification model: calibrated LR, chosen for calibration and
+    # interpretability (XGBoost ranks slightly better but is poorly calibrated).
+    primary = cal_res
     decile_df = fig_risk_decile(y.values, primary["oof_prob"], primary["model_name"])
     decile_df.to_csv(TABLES_DIR / "exp1_1_risk_decile_table.csv", index=False)
 
@@ -897,7 +907,7 @@ def main() -> None:
     summary = {
         "cohort_base_n": cohort_base_n,
         "modeling_n": len(df_raw),
-        "readmission_only_positive": readm_pos,
+        "readmission_positive_incl_death_overlap": readm_pos,
         "composite_positive": comp_pos,
         "composite_prevalence": comp_pos / len(df_raw),
         "readmission_only_subset": readm_only,
