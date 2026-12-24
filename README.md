@@ -58,8 +58,8 @@ Team final run: 26,902 ICU discharges from 22,113 patients, 2,207 events (8.2%),
 
 | | Hegselmann et al. | This project |
 |---|---|---|
-| Patients | General adult ICU stays; 15,589 from Münster, 19,108 from MIMIC-IV as external validation | Sepsis only; 26,902 from MIMIC-IV |
-| Stays without 3-day follow-up | **Excluded**, accepting some selection bias | **Kept as "no event"**, at least 35% of the patients |
+| Patients | General adult ICU stays; 15,589 from Münster, 19,108 from MIMIC-IV as external validation | Sepsis only; 26,902 ICU discharges from MIMIC-IV |
+| Stays without 3-day follow-up | **Excluded**, accepting some selection bias | Mostly **kept as "no event"**; at least 35% of discharges |
 | On MIMIC-IV | AUROC 0.760, AUPRC 0.221 (interpretable model) | AUROC 0.713, AUPRC 0.265 |
 | Compared with a clinical score | Yes, SAPS II | Not in the team run |
 
