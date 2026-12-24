@@ -3,8 +3,9 @@
 Reads the modeling table written by src/data/extract_bigquery_mimic.py, builds the 115-feature
 set (58 baseline + 57 marker features), compares logistic regression, a calibrated ridge
 classifier, XGBoost, and calibrated logistic regression with patient-grouped 5-fold CV against a
-two-variable reference, adds patient-level bootstrap intervals, and writes aggregate tables and figures under outputs/ (git-ignored). "EXP1-1" in output names is the
-experiment ID used in the course project.
+two-variable reference, adds patient-level bootstrap intervals, and writes aggregate tables and
+figures under outputs/ (git-ignored). "EXP1-1" in output names is the experiment ID used in the
+course project.
 """
 
 from __future__ import annotations
