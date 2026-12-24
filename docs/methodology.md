@@ -83,6 +83,9 @@ The reported team results used a stratified split. The team checked a patient-gr
 The additional evaluation ideas were reviewed against `xgboost_72h.ipynb`; see [experiment provenance](experiment_provenance.md) for what was adopted and excluded.
 
 - `exp1_1_fold_metrics.csv`: per-fold sample counts, prevalence, AUROC, average precision and Brier. In this repository, **AUPRC means average precision**, not trapezoidal PR-curve area.
+- `exp1_1_bootstrap_intervals.csv`: 95% percentile intervals for AUROC and AUPRC on the pooled OOF predictions, with 1,000 resamples of patients (not rows). It also gives each model's paired difference from the reference model. Models are not refitted, so training variability is not covered. Pooled estimates can differ slightly from the fold means in `exp1_1_model_results.csv`.
+  - **Reference model.** Calibrated logistic regression on `age` and `sofa_total_last_24h` only. If the interval for a model's difference includes zero, the 115 features have not been shown to help.
+  - **`observed_72h` set.** Keeps rows with a recorded event and event-free rows still in hospital after 72 hours. It removes event-free rows discharged earlier, whose outcome is unknown, so its prevalence is higher by construction. Models are still trained on all rows.
 - `exp1_1_threshold_sweep.csv`: precision, recall, specificity, alert fraction and TP/FP/FN/TN at a fixed grid of probability thresholds. Calculations retain full precision. Thresholds are not optimized on the OOF outcomes, and no clinical cutoff is selected.
 - `exp1_1_calibration_bins.csv`: ten equal-width probability bins, with empty bins omitted. Equal probabilities remain together; probabilities of zero and one are included. This table differs from the existing quantile-binned calibration plot.
 - `exp1_1_calibration_summary.csv`: mean predicted risk versus observed event rate, sample-weighted OOF Brier, unweighted mean fold Brier, and bin-count-weighted absolute calibration error (ECE). ECE depends on binning and is descriptive. The Brier reference predicts each validation row with its training fold's prevalence; it does not learn that probability from the validation outcomes.
@@ -103,4 +106,4 @@ The team ran these analyses for the final report. Their code is not included her
 
 ## Software verification
 
-Tests fit all four models on generated synthetic rows, run the next-stay, cohort-age, and fluid-volume SQL in SQLite with substituted table and date functions, exercise temporal boundary cases, and inspect aggregate outputs. They do not query BigQuery, read credentialed files, or reproduce the reported clinical results. BigQuery service execution and corrected-cohort performance remain unverified.
+Tests fit all four models and the reference on generated synthetic rows, run the next-stay, cohort-age, and fluid-volume SQL in SQLite with substituted table and date functions, exercise temporal boundary cases, and inspect aggregate outputs. They do not query BigQuery, read credentialed files, or reproduce the reported clinical results. BigQuery service execution and corrected-cohort performance remain unverified.

@@ -52,6 +52,19 @@ Team final run: 26,902 ICU discharges from 22,113 patients, 2,207 events (8.2%),
 - **Why this model.** The team chose it for its calibration and because a clinician found its top features interpretable. XGBoost was not calibrated, so the Brier comparison between the two is not like for like.
 - **Patient-grouped split.** Keeping each patient in one fold changed the results by at most 0.004.
 
+## Closest published work
+
+[Hegselmann et al. (2022)](https://doi.org/10.3389/fmed.2022.960296) predict nearly the same outcome, ICU readmission or death within 3 days, for general ICU patients. Two differences matter when reading the numbers above.
+
+| | Hegselmann et al. | This project |
+|---|---|---|
+| Patients | General adult ICU stays; 15,589 from Münster, 19,108 from MIMIC-IV as external validation | Sepsis only; 26,902 from MIMIC-IV |
+| Stays without 3-day follow-up | **Excluded**, accepting some selection bias | **Kept as "no event"**, at least 35% of the patients |
+| On MIMIC-IV | AUROC 0.760, AUPRC 0.221 (interpretable model) | AUROC 0.713, AUPRC 0.265 |
+| Compared with a clinical score | Yes, SAPS II | Not in the team run |
+
+The metrics are **not comparable**: the cohorts differ, and the paper retrained on MIMIC-IV with event-free stays resampled to match its own event rate. What carries over is the design. The current code now also scores a two-variable reference (age and last SOFA), reports patient-level bootstrap intervals, and repeats the evaluation on stays whose 72-hour outcome was observable. These have run on synthetic data only, so there are no real-data numbers yet.
+
 ## Errors fixed after the team run
 
 | Error in the original extraction | Fix |
@@ -95,7 +108,7 @@ python src/models/run_marker_aware.py
 
 ```text
 src/data/extract_bigquery_mimic.py   BigQuery cohort, labels, and pre-discharge features
-src/models/run_marker_aware.py       Feature sets, four models, grouped CV, calibration, top-k
+src/models/run_marker_aware.py       Feature sets, four models and a reference, grouped CV, intervals, top-k
 tests/                               Synthetic-data tests
 data/schema/, reports/tables/        Column-level and aggregate summaries only (no patient rows)
 docs/                                Methodology, model card, provenance, data-quality notes
