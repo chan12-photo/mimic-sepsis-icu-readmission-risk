@@ -2,91 +2,101 @@
 
 **English** · [한국어](README.ko.md)
 
-Ranking adult sepsis patients by their risk of ICU readmission or death within 72 hours of ICU discharge, using only EHR data recorded before discharge, mostly from the final 24 hours (MIMIC-IV).
+Some sepsis patients return to the ICU or die within 72 hours of leaving it. This project ranks adult patients by that risk, using only records from before ICU discharge (MIMIC-IV).
 
 `Python` `SQL (BigQuery)` `pandas` `scikit-learn` `XGBoost` · Four-person team capstone, Sungkyunkwan University, spring 2026
 
-- **In the team's final run, the top 10% of risk scores held 33.4% of all events.** Their event rate was 27.4%, 3.3 times the 8.2% base rate.
-- **The team's final model was calibrated logistic regression**, chosen over a slightly stronger XGBoost because it was better calibrated in that run (Brier 0.069 vs. 0.146) and a clinician judged its top features clinically interpretable.
-- **The team's final run covered 26,902 ICU discharges from 22,113 patients.** Features were cut at ICU discharge time, and results held under a patient-grouped split (difference ≤ 0.004).
+- **Result.** In the team's final run, the top 10% of risk scores held 33.4% of all events, against 10% for random selection.
+- **Main limit.** More than half of the ICU returns look planned or transfer-like. For the remaining returns, ranking is only about 1.6 times better than chance.
+- **Status.** The code has since been corrected and tested on synthetic data, but not re-run on real data. The numbers below predate the corrections.
+
+## My contribution
+
+The team was 양준서 (lead), 모에, 박주상 (main modeling), and me.
+
+| | What I did |
+|---|---|
+| **On my own** | Ran the earlier 30-day readmission experiments: patient-grouped cross-validation, out-of-fold ensembling and calibration, bootstrap confidence intervals |
+| **On my own** | Flagged an auxiliary mortality model with AUROC 1.00 as suspected leakage and kept it out of the reported results. The cause was not established |
+| **With the team** | Cohort and label definition, feature design, model comparison, evaluation, final report |
+| **Presented** | Feature design, results, and the choice of the 72-hour window |
+| **After the project** | Reorganized the team's notebooks into this repository |
+
+In the 30-day experiments, AUROC went from 0.700 to 0.723 after adding prior-admission, antibiotic, and derived clinical features. The holdout also informed model selection, so this is exploratory, not a validated gain. That code is not in this repository; see [experiment provenance](docs/experiment_provenance.md).
+
+## Read this before the results
+
+1. **About 55% of the ICU returns may not be deterioration.** Of 1,744 readmissions, 903 were flagged as possibly planned and 533 as possible ICU-to-ICU transfers, so at least 52% carry a flag; the reported rates imply about 55%. The flags are heuristics, not chart review. For readmission alone, AUPRC is 0.148 at 6.48% prevalence. Without the flagged returns it falls to **0.048 at 3.04%**.
+2. **At least 35% of the patients could not be followed for 72 hours.** At least 9,348 of 26,902 left the hospital alive within 72 hours. Later events outside that hospital stay are not recorded, so most of these patients count as "no event". The model may partly be learning who is about to go home.
+
+[How these two figures were derived](docs/methodology.md#how-much-of-the-outcome-is-affected).
+
+## Results
+
+Team final run: 26,902 ICU discharges from 22,113 patients, 2,207 events (8.2%), stratified 5-fold cross-validation.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/topk_capture_dark.png">
   <img src="assets/topk_capture_light.png" alt="Bar chart: flagging the top 5, 10, 15 and 20 percent of risk scores captured 22.3, 33.4, 42.1 and 48.8 percent of all 72-hour events, against 5 to 20 percent for random selection" width="720">
 </picture>
 
-## My role
-
-The team was 양준서 (lead), 모에, 박주상 (main modeling), and me. Modeling and analysis were shared. I was involved in most stages: cohort and label definition, feature design, model comparison, evaluation, and the final report. I presented feature design, results, and the 72-hour window analysis.
-
-- **30-day readmission experiments.** Before the team settled on the 72-hour outcome, I ran the 30-day readmission experiments: patient-grouped cross-validation, out-of-fold ensembling and calibration, and bootstrap confidence intervals. After adding prior-admission, antibiotic, and derived clinical features, saved exploratory results showed AUROC 0.700 → 0.723. The holdout also informed final model selection, so this is not an independently validated improvement.
-- **Investigating suspected leakage.** An auxiliary mortality model reached AUROC 1.00, which remained after stricter feature filtering. I flagged the result as suspicious and excluded it from the reported performance; the notebook does not establish that the cause was identified or fixed.
-- **This repository.** I reorganized the team's shared notebooks into this repository. [Experiment provenance and notebook review](docs/experiment_provenance.md) distinguish the team results, exploratory notebooks, and current code.
-
-## Results
-
-Team final run, stratified 5-fold cross-validation.
-
 | Model | AUROC | AUPRC | Brier | Event rate in top 10% |
 |---|---:|---:|---:|---:|
 | Logistic regression | 0.713 | 0.264 | 0.201 | 27.5% |
 | Ridge classifier (calibrated) | 0.712 | 0.252 | 0.069 | 26.9% |
 | XGBoost | 0.715 | 0.278 | 0.146 | 28.2% |
-| **Calibrated logistic regression** | 0.713 | 0.265 | 0.069 | 27.4% |
+| **Calibrated logistic regression** (chosen) | 0.713 | 0.265 | 0.069 | 27.4% |
 
-- **Ranking.** A random ranking gives AUPRC ≈ 0.082, so the models reach 3.1–3.4 times chance. Overall discrimination (AUROC ≈ 0.71) is moderate. The value is in ranking: the team proposed watching the top 10%, about 3.65 flagged patients per event.
-- **Calibration.** XGBoost and plain logistic regression were trained with class weighting, which inflates their probabilities. Calibrated LR had the lowest Brier score jointly with calibrated ridge in that run, but a constant 8.2% prediction would already score a Brier of about 0.075.
-- **Clinical review.** One clinician reviewed both models' top features. Calibrated LR leaned on creatinine, BUN, bicarbonate, urine output, MAP, platelets, WBC, SOFA, and respiratory rate, which the clinician read as signs of incomplete recovery. XGBoost leaned on missing-value flags, which mostly reflect whether a test was ordered. These are risk markers, not causes.
-- **Prediction window.** Windows from 24 hours to 30 days gave AUROC 0.69–0.73. The 72-hour window keeps the outcome close to discharge while holding 59.1% of all 30-day events.
+- **Discrimination is moderate.** Random ranking gives an AUPRC of about 0.082. Watching the top 10% means about 3.65 patients per event.
+- **Calibration is only slightly better than a constant.** Predicting 8.2% for everyone already gives a Brier score of about 0.075.
+- **Why this model.** The team chose it for its calibration and because a clinician found its top features interpretable. XGBoost was not calibrated, so the Brier comparison between the two is not like for like.
+- **Patient-grouped split.** Keeping each patient in one fold changed the results by at most 0.004.
 
-## What the pipeline does
+## Errors fixed after the team run
 
-- **Cohort.** BigQuery SQL builds the cohort from MIMIC-IV v3.1. The index stay is an adult patient's first ICU stay that meets Sepsis-3 in each hospital admission. Of 31,174 such stays, 26,902 had a usable label; patients who died in the ICU were removed. The historical label query also dropped admissions where sepsis first appeared on a later ICU stay. The current query fixes that selection error; these historical counts are not counts for the corrected cohort (see [methodology](docs/methodology.md#historical-label-query-and-current-correction)).
-- **Outcome.** ICU readmission or death within 72 hours (4,320 minutes) of discharge. There were 2,207 events: 1,681 readmissions only, 463 deaths only, and 63 both. Readmissions are counted within the same hospitalization, and deaths are in-hospital deaths.
-- **Features.** There are 115: 58 baseline features (vitals, labs, demographics, severity) and 57 marker features (SOFA components, lactate and blood gases, treatment intensity, test-ordering patterns). Nearly all come from the 24 hours before discharge; the Sepsis-3 SOFA score (at sepsis onset) and the last urine-output value can be from earlier in the stay. Nothing after discharge is used. Infusions running across the discharge time are cut at discharge, and IDs and outcome-related fields are excluded.
-- **Validation.** Imputation and scaling are fit inside each fold.
+| Error in the original extraction | Fix |
+|---|---|
+| The next ICU stay was taken as the admission's second stay, which dropped patients whose sepsis began on a later stay | Take the first stay that starts after index discharge |
+| Age came from `anchor_age`, which is the age in a reference year | Compute the age at admission |
+| Fluid input summed the bag size on every rate change, so one 1,000 mL bag could count as 3,000 mL | Sum the volume actually given |
 
-## Limitations
+Each fix has a test that runs the SQL on synthetic rows. The effect on the metrics is unknown, because my MIMIC-IV access ended before these fixes. Details are in the [methodology](docs/methodology.md#historical-label-query-and-current-correction).
 
-- **Planned and transfer-like returns.** Returns to an ICU within 6 hours count as events; many are likely ICU-to-ICU transfers. Of 1,744 readmissions, 533 carry this flag and 903 carry a possible-planned flag; a readmission can carry both.
-- **Weak on unplanned deterioration.** For readmission alone the AUPRC is 0.148 (prevalence 6.48%). Removing the flagged cases as well leaves 0.048 (prevalence 3.04%), only about 1.6 times chance.
-- **Measurement markers.** Missingness and treatment features reflect how closely clinicians were watching, not physiology alone.
-- **Single source, no prospective evidence.** The data come from one center and are retrospective, with no external or prospective validation. There is no evidence that acting on the score changes outcomes. This is not a clinical tool.
-- **Feature-development bias.** The current 115-column list is fixed, but the team used exploratory group comparisons during feature development. This does not establish that feature selection was independent of the evaluated data. The current group-comparison output is descriptive only.
+## How it works
 
-- **Age and fluid errors in the original extraction.** The original SQL used `anchor_age` as the age at admission and counted the full bag volume on every rate change, which overstates fluid input. Both are fixed in the current code. The results above predate the fix, and its effect on them is unknown (see [methodology](docs/methodology.md#age-and-fluid-corrections)).
+1. **Cohort.** BigQuery SQL selects each admission's first Sepsis-3 ICU stay for adults in MIMIC-IV v3.1. The team run had 31,174 stays, of which 26,902 had a usable label.
+2. **Outcome.** ICU readmission in the same hospital stay, or in-hospital death, within 72 hours: 1,681 readmissions only, 463 deaths only, 63 both.
+3. **Features.** 115 pre-discharge features, mostly from the final 24 hours: vitals, labs, severity, treatments, and test-ordering patterns.
+4. **Validation.** The current code keeps each patient in one fold, including during calibration. Imputation, scaling, and class weights are fit on training folds only.
 
-## About this code
+## Other limitations
 
-- **Source of the numbers.** The results above come from the team's final run. My MIMIC-IV access ended after I reorganized the code, so this version has not been re-run on real data.
-- **Current validation safeguards.** The public script uses patient-grouped inner folds for calibration and computes XGBoost class weighting inside each outer training fold. The next-stay label query, age, and fluid input have also been corrected. Re-running this version can change both the cohort and metrics; it does not reproduce the historical team table unchanged.
-- **Synthetic check.** Repository tests fit all four model pipelines on synthetic data and exercise next-stay selection, age at admission, fluid volume, grouped calibration, required features, threshold counts, and aggregate-only outputs. The real-data entry point still requires authorized MIMIC-IV files.
-- **Evaluation outputs.** Fixed-threshold OOF tables show recall, precision, confusion counts, and alert burden. Calibration outputs include mean predicted risk, observed prevalence, equal-width-bin ECE, and a training-prevalence Brier reference. These are exploratory diagnostics, not a validated clinical cutoff.
-- **Analyses not included.** The team also ran the window comparison, readmission-only and flag-excluded models, split comparison, and clinician review. Those analyses are not part of this repository.
-- **Cross-validation.** The script uses patient-grouped cross-validation (`StratifiedGroupKFold(subject_id)`) and also reports top-k capture. Calibrated models use patient-grouped inner folds for sigmoid calibration, and the public entry point stops if `subject_id` is unavailable.
+- **Not a clinical tool.** The data are retrospective and from one center, with no external or prospective validation.
+- **Markers, not causes.** Missing-test and treatment features partly reflect how closely clinicians were watching.
+- **Feature selection was not independent.** The team used exploratory group comparisons on the same data.
+- **Some team analyses are not in this repository.** These are the window comparison, the readmission-only models, the split comparison, and the clinician review ([summary](docs/methodology.md#team-analyses-outside-this-repository)).
 
-```text
-src/data/extract_bigquery_mimic.py   BigQuery cohort, labels, and pre-discharge features
-src/models/run_marker_aware.py       Feature sets, four models, grouped CV, calibration, top-k
-data/schema/, reports/tables/        Column-level and aggregate summaries only (no patient rows)
-docs/                                Methodology, model card, data-quality notes
-```
+## Run it
 
-MIMIC-IV is a credentialed dataset, and no patient-level data are included here. Running the pipeline needs PhysioNet access and a Google Cloud billing project:
+Tests need no MIMIC data (Python 3.11 or 3.12). They check software behavior, not clinical performance.
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
+python -m unittest discover -s tests -v
+```
+
+The full pipeline needs PhysioNet credentials and a Google Cloud billing project. No patient-level data are included here.
+
+```bash
 export MIMIC_BILLING_PROJECT="your-gcp-project-id"
 python src/data/extract_bigquery_mimic.py
 python src/models/run_marker_aware.py
 ```
 
-### Verify without MIMIC data
-
-Python 3.11 or 3.12; CI installs `requirements.txt` and runs:
-
-```bash
-python -m unittest discover -s tests -v
+```text
+src/data/extract_bigquery_mimic.py   BigQuery cohort, labels, and pre-discharge features
+src/models/run_marker_aware.py       Feature sets, four models, grouped CV, calibration, top-k
+tests/                               Synthetic-data tests
+data/schema/, reports/tables/        Column-level and aggregate summaries only (no patient rows)
+docs/                                Methodology, model card, provenance, data-quality notes
 ```
-
-Tests generate synthetic inputs in temporary directories and never query BigQuery or open the repository's data files. They verify software behavior, not clinical performance.

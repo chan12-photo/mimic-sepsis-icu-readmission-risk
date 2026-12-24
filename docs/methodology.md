@@ -40,6 +40,13 @@ Deaths after hospital discharge and ICU returns in a later hospital admission ar
 
 The modeling script reports counts with and without these flags. The team's separate sensitivity models showed that most of the signal comes from deaths and flagged returns (see the README).
 
+### How much of the outcome is affected
+
+Both figures come from [`label_summary.csv`](../reports/tables/label_summary.csv), which matches the team's final run (26,902 rows, 2,207 events).
+
+- **Planned or transfer-like returns.** Every row with either flag is a readmission, and the flags can overlap. Of 1,744 readmissions, 903 carry the planned flag and 533 the transfer flag, so at least 903 (52%) carry one. The team's 3.04% prevalence without flagged returns implies about 930 to 960 flagged readmissions (53% to 55%), depending on whether they were relabeled or removed. The flags are heuristics: a procedure near re-entry can also mean an emergency return, so they may mark too many returns as planned.
+- **Incomplete follow-up.** `observation_issue_flag` marks 10,407 rows. Removing at most 526 deaths and 533 transfer-like returns leaves at least 9,348 rows (35%) that were flagged only because the patient left the hospital alive within 72 hours. They are labeled negative unless a return was recorded first.
+
 ## Features
 
 Nearly all features come from the 24 hours before ICU discharge. Two can be earlier in the stay: `sepsis3_sofa_score`, which is the SOFA score at Sepsis-3 onset, and `urine_output_last_value`, which is the last urine-output record of the stay. No feature uses data after discharge. Some 48-hour versions are extracted but not used.
@@ -84,6 +91,15 @@ The additional evaluation ideas were reviewed against `xgboost_72h.ipynb`; see [
 Top-k tables use `ceil(k * n)` rows, with score ties resolved in input order. Rankings with tied scores should be interpreted accordingly. The primary decile output remains calibrated LR, following the historical team choice; this run does not select a new winner from its OOF results.
 
 All diagnostics are exploratory and reuse the available cohort. An independently evaluated improvement, clinical operating threshold, external validity, or patient benefit has not been established.
+
+## Team analyses outside this repository
+
+The team ran these analyses for the final report. Their code is not included here.
+
+- **Prediction window.** Windows from 24 hours to 30 days gave AUROC 0.69 to 0.73. The 72-hour window keeps the outcome close to discharge while holding 59.1% of all 30-day events.
+- **Clinician review.** One clinician reviewed the top features of two models. Calibrated logistic regression relied on creatinine, BUN, bicarbonate, urine output, MAP, platelets, WBC, SOFA, and respiratory rate, which the clinician read as signs of incomplete recovery. XGBoost relied on missing-value flags, which mostly reflect whether a test was ordered.
+- **Readmission-only and flag-excluded models.** AUPRC was 0.148 at 6.48% prevalence for readmission alone, and 0.048 at 3.04% without flagged returns.
+- **Split comparison.** A patient-grouped split changed the results by at most 0.004.
 
 ## Software verification
 
