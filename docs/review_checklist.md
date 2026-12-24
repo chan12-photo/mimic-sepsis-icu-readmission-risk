@@ -11,7 +11,7 @@ This checklist records the checks made before publishing this repository.
 
 ## Labeling
 
-- The 72-hour ICU readmission label uses a minute-level cutoff of 4,320 minutes.
+- The current label compares datetimes against the exact 72-hour boundary and searches all later eligible ICU stays within the same admission. Historical results used the older query (see `methodology.md`).
 - Death within 72 hours after ICU discharge is handled separately and then combined for the EXP1-1 composite outcome.
 - Planned-readmission, transfer-continuation, and observation-window flags are retained for sensitivity analysis.
 
@@ -24,7 +24,7 @@ This checklist records the checks made before publishing this repository.
 ## Reproducibility
 
 - BigQuery extraction uses `MIMIC_BILLING_PROJECT` instead of a hardcoded billing project.
-- Dependencies are listed in `requirements.txt`.
+- Direct dependency versions are pinned in `requirements.txt`; runtime versions are recorded in the aggregate modeling summary.
 - Public aggregate audit tables can be rebuilt with `scripts/build_public_audit_tables.py`.
 - Repository safety can be checked with `scripts/check_repo_safety.py`.
 
@@ -32,5 +32,5 @@ This checklist records the checks made before publishing this repository.
 
 - Full result reproduction requires authorized MIMIC-IV access.
 - The local export behind the aggregate audit tables was not a single versioned export, and it does not match the final cohort exactly (see `data_quality_review.md`).
-- The reported results come from the team's final run; this reorganized code has not been re-run end to end.
+- The reported results come from the team's final run; the corrected code has been tested end to end on synthetic inputs only, not re-run on real MIMIC-IV data.
 - High-missingness lab and treatment features require cautious interpretation as markers rather than causal drivers.

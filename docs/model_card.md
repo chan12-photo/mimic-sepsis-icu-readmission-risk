@@ -6,7 +6,7 @@ This model is a retrospective risk-stratification experiment for portfolio and r
 
 ## Target Population
 
-Adult MIMIC-IV ICU stays meeting Sepsis-3. In practice the modeled index stay is the first ICU stay of a hospital admission (see the known issue in `methodology.md`).
+Adult MIMIC-IV ICU stays meeting Sepsis-3: the first qualifying sepsis stay per admission. The historical results effectively covered first ICU stays because of a next-stay selection error. The current SQL corrects that error, so those results do not describe a re-evaluated corrected cohort (see `methodology.md`).
 
 ## Prediction Target
 
@@ -18,7 +18,7 @@ Pre-discharge features, mostly from the final 24 hours: vitals, labs, SOFA/GCS, 
 
 ## Validation Design
 
-Team final run: stratified 5-fold cross-validation, with a patient-grouped (`subject_id`) comparison. The reorganized script in this repository uses `StratifiedGroupKFold(subject_id)`.
+Team final run: stratified 5-fold cross-validation, with a patient-grouped (`subject_id`) comparison. The reorganized script in this repository uses `StratifiedGroupKFold(subject_id)` for its published entry point, including group-aware inner folds for probability calibration. It fails closed when `subject_id` is absent.
 
 ## Performance (team final run)
 
@@ -29,7 +29,12 @@ Stratified 5-fold CV on 26,902 index discharges (prevalence 8.20%). Calibrated l
 - Structured data cannot perfectly distinguish planned and unplanned ICU returns.
 - Treatment-intensity features can encode clinician concern and resource use.
 - High-missingness labs can encode selective measurement rather than only physiology.
+- XGBoost class weighting is computed within each outer training fold to avoid using validation prevalence.
+- The reported results predate corrections to age at admission and fluid input (see `methodology.md`); their effect on performance has not been measured.
 - MIMIC-IV is retrospective and deidentified; results do not establish prospective clinical utility.
+- Feature choices were informed by historical team EDA. Fixing the list in this script does not establish independence from the evaluated data.
+- Threshold and calibration-bin outputs are exploratory OOF diagnostics, not prospective operating rules.
+- The additional notebooks use different outcomes or cohort construction and are not interchangeable with the team results; see `experiment_provenance.md`.
 
 ## Public Release Constraints
 

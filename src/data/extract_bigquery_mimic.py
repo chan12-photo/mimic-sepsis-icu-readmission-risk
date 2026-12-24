@@ -6,17 +6,16 @@ before the index ICU discharge time.
 
 Requires PhysioNet credentialing and MIMIC_BILLING_PROJECT set to a Google Cloud billing project.
 """
+
 from __future__ import annotations
 
 import math
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List
 
 import pandas as pd
 from google.cloud import bigquery
-
 
 BILLING_PROJECT = os.getenv("MIMIC_BILLING_PROJECT")
 DATASET_HOSP = "physionet-data.mimiciv_3_1_hosp"
@@ -153,7 +152,7 @@ def ensure_dirs() -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
-def format_bytes(num_bytes: int | float | None) -> str:
+def format_bytes(num_bytes: float | None) -> str:
     if num_bytes is None:
         return "n/a"
     if num_bytes == 0:
@@ -161,7 +160,7 @@ def format_bytes(num_bytes: int | float | None) -> str:
     units = ["B", "KB", "MB", "GB", "TB"]
     size = float(num_bytes)
     idx = min(int(math.log(size, 1024)), len(units) - 1)
-    scaled = size / (1024 ** idx)
+    scaled = size / (1024**idx)
     return f"{scaled:.2f} {units[idx]}"
 
 
@@ -220,7 +219,7 @@ cohort AS (
         sf.index_stay_id AS stay_id,
         sf.index_stay_id,
         p.gender,
-        p.anchor_age AS age,
+        p.anchor_age + EXTRACT(YEAR FROM a.admittime) - p.anchor_year AS age,
         a.admittime,
         a.dischtime,
         a.deathtime,
@@ -267,7 +266,7 @@ cohort AS (
       ON sf.subject_id = p.subject_id
     WHERE sf.icu_seq_in_hadm = 1
       AND sf.index_icu_outtime IS NOT NULL
-      AND p.anchor_age >= 18
+      AND p.anchor_age + EXTRACT(YEAR FROM a.admittime) - p.anchor_year >= 18
 )
 """.strip()
 
@@ -318,20 +317,38 @@ ORDER BY hadm_id, index_stay_id
     ).strip()
 
 
+def build_next_icu_candidates_cte() -> str:
+    """Rank all later eligible stays, including non-sepsis returns in this admission.
+
+    The historical query selected the admission's second ICU stay regardless of
+    the index stay. This join also works when sepsis first occurs on a later stay.
+    Overlapping stays are not new post-discharge readmissions. Ties use stay_id.
+    """
+    return f"""
+next_icu_candidates AS (
+    SELECT
+        c.*,
+        n.stay_id AS next_stay_id,
+        n.intime AS next_icu_intime,
+        ROW_NUMBER() OVER (
+            PARTITION BY c.subject_id, c.hadm_id, c.index_stay_id
+            ORDER BY n.intime, n.stay_id
+        ) AS next_stay_rank
+    FROM cohort AS c
+    LEFT JOIN `{DATASET_ICU}.icustays` AS n
+      ON c.hadm_id = n.hadm_id
+     AND n.stay_id != c.index_stay_id
+     AND n.intime >= c.icu_outtime
+)
+""".strip()
+
+
 def build_label_sql() -> str:
     return (
         build_cohort_cte()
         + f"""
 ,
-all_icu AS (
-    SELECT
-        hadm_id,
-        stay_id,
-        intime,
-        outtime,
-        ROW_NUMBER() OVER (PARTITION BY hadm_id ORDER BY intime, stay_id) AS icu_seq_in_hadm
-    FROM `{DATASET_ICU}.icustays`
-),
+{build_next_icu_candidates_cte()},
 next_icu AS (
     SELECT
         c.subject_id,
@@ -343,13 +360,11 @@ next_icu AS (
         c.deathtime,
         c.icu_death_flag,
         c.death_within_72h_after_icu_flag,
-        n.stay_id AS next_stay_id,
-        n.intime AS next_icu_intime,
-        ROUND(DATETIME_DIFF(n.intime, c.icu_outtime, MINUTE) / 60.0, 2) AS hours_to_next_icu
-    FROM cohort AS c
-    LEFT JOIN all_icu AS n
-      ON c.hadm_id = n.hadm_id
-     AND n.icu_seq_in_hadm = 2
+        c.next_stay_id,
+        c.next_icu_intime,
+        ROUND(DATETIME_DIFF(c.next_icu_intime, c.icu_outtime, MINUTE) / 60.0, 2) AS hours_to_next_icu
+    FROM next_icu_candidates AS c
+    WHERE c.next_stay_rank = 1
 ),
 procedureevents_near_next AS (
     SELECT
@@ -391,6 +406,7 @@ SELECT
     n.subject_id,
     n.hadm_id,
     n.index_stay_id,
+    'post_discharge_next_icu_v2' AS label_definition,
     n.index_icu_intime,
     n.index_icu_outtime,
     n.next_stay_id,
@@ -399,13 +415,14 @@ SELECT
     CASE WHEN n.next_stay_id IS NOT NULL THEN 1 ELSE 0 END AS has_next_icu_stay,
     CASE
         WHEN n.icu_death_flag = 1 THEN NULL
+        WHEN n.index_icu_intime IS NULL
+          OR n.index_icu_outtime < n.index_icu_intime
+          OR n.dischtime < n.index_icu_outtime
+          OR n.deathtime <= n.index_icu_outtime THEN NULL
         WHEN n.next_icu_intime IS NOT NULL
-         AND DATETIME_DIFF(n.next_icu_intime, n.index_icu_outtime, MINUTE) >= 0
-         AND DATETIME_DIFF(n.next_icu_intime, n.index_icu_outtime, MINUTE) <= 4320
+         AND n.next_icu_intime >= n.index_icu_outtime
+         AND n.next_icu_intime <= DATETIME_ADD(n.index_icu_outtime, INTERVAL 72 HOUR)
         THEN 1
-        WHEN n.next_icu_intime IS NOT NULL
-         AND DATETIME_DIFF(n.next_icu_intime, n.index_icu_outtime, MINUTE) < 0
-        THEN NULL
         ELSE 0
     END AS readmission_72h,
     CASE
@@ -459,7 +476,7 @@ SELECT
          AND n.dischtime <= DATETIME_ADD(n.index_icu_outtime, INTERVAL 72 HOUR)
         THEN 'hospital_discharge_within_72h'
         WHEN n.next_icu_intime IS NOT NULL
-         AND DATETIME_DIFF(n.next_icu_intime, n.index_icu_outtime, MINUTE) BETWEEN 0 AND 4320
+         AND n.next_icu_intime BETWEEN n.index_icu_outtime AND DATETIME_ADD(n.index_icu_outtime, INTERVAL 72 HOUR)
         THEN 'readmitted_within_72h'
         ELSE 'no_icu_readmission_within_72h'
     END AS label_note
@@ -499,6 +516,8 @@ def build_vitals_sql(window_hours: int) -> str:
             ]
         )
 
+    select_sql = ",\n    ".join(select_lines)
+
     return (
         cohort_cte
         + f"""
@@ -510,7 +529,7 @@ cohort_windows AS (
     FROM cohort AS c
 )
 SELECT
-    {",\n    ".join(select_lines)}
+    {select_sql}
 FROM cohort_windows AS c
 LEFT JOIN `{DATASET_DERIVED}.vitalsign` AS v
   ON c.index_stay_id = v.stay_id
@@ -531,9 +550,9 @@ ORDER BY c.hadm_id, c.index_stay_id
 def build_labs_sql(window_hours: int) -> str:
     suffix = f"{window_hours}h"
     cohort_cte = build_cohort_cte()
-    ctes: List[str] = []
-    union_parts: List[str] = []
-    all_aliases: List[str] = []
+    ctes: list[str] = []
+    union_parts: list[str] = []
+    all_aliases: list[str] = []
 
     for cte_name, dataset, table_name, table_alias, variables in LAB_SOURCE_SPECS:
         structs = ",\n            ".join(
@@ -593,6 +612,9 @@ def build_labs_sql(window_hours: int) -> str:
                 f"CASE WHEN COUNTIF(l.lab_name = 'lactate') > 0 THEN 1 ELSE 0 END AS lactate_measured_flag_{suffix}"
             )
 
+    ctes_sql = ",\n".join(ctes)
+    select_sql = ",\n    ".join(select_lines)
+
     return (
         cohort_cte
         + f"""
@@ -603,12 +625,12 @@ cohort_windows AS (
         GREATEST(c.icu_intime, DATETIME_SUB(c.icu_outtime, INTERVAL {window_hours} HOUR)) AS window_start
     FROM cohort AS c
 ),
-{",\n".join(ctes)},
+{ctes_sql},
 labs_long AS (
     {" UNION ALL ".join(union_parts)}
 )
 SELECT
-    {",\n    ".join(select_lines)}
+    {select_sql}
 FROM cohort_windows AS c
 LEFT JOIN labs_long AS l
   ON c.index_stay_id = l.index_stay_id
@@ -668,6 +690,9 @@ def build_sofa_sql() -> str:
         "MIN(IF(g.charttime >= c.window_start_48h, CAST(g.gcs AS FLOAT64), NULL)) AS gcs_min_48h",
         f"{last_value_expr('g.charttime >= c.window_start_48h AND g.gcs IS NOT NULL', 'g.charttime', 'g.gcs')} AS gcs_last_48h",
     ]
+    sofa_sql = ",\n        ".join(sofa_lines)
+    gcs_sql = ",\n        ".join(gcs_lines)
+
     return (
         cohort_cte
         + f"""
@@ -681,7 +706,7 @@ cohort_windows AS (
 ),
 sofa_agg AS (
     SELECT
-        {",\n        ".join(sofa_lines)}
+        {sofa_sql}
     FROM cohort_windows AS c
     LEFT JOIN `{DATASET_DERIVED}.sofa` AS s
       ON c.index_stay_id = s.stay_id
@@ -697,7 +722,7 @@ sofa_agg AS (
 ),
 gcs_agg AS (
     SELECT
-        {",\n        ".join(gcs_lines)}
+        {gcs_sql}
     FROM cohort_windows AS c
     LEFT JOIN `{DATASET_DERIVED}.gcs` AS g
       ON c.index_stay_id = g.stay_id
@@ -793,7 +818,9 @@ fluid_raw AS (
         c.icu_outtime,
         c.window_start_24h,
         c.window_start_48h,
-        COALESCE(CAST(ie.totalamount AS FLOAT64), CAST(ie.amount AS FLOAT64)) AS total_amount,
+        -- amount is the volume infused in this row; totalamount is the bag size and
+        -- repeats on every rate change. Additives in non-volume units are excluded.
+        CAST(ie.amount AS FLOAT64) * CASE LOWER(ie.amountuom) WHEN 'l' THEN 1000 ELSE 1 END AS infused_ml,
         GREATEST(DATETIME_DIFF(COALESCE(ie.endtime, ie.starttime), ie.starttime, SECOND), 0) AS event_seconds
     FROM cohort_windows AS c
     JOIN `{DATASET_ICU}.inputevents` AS ie
@@ -804,7 +831,8 @@ fluid_raw AS (
       AND COALESCE(ie.endtime, ie.starttime) >= c.icu_intime
       AND ie.ordercategoryname IN ('02-Fluids (Crystalloids)', '03-IV Fluid Bolus', '04-Fluids (Colloids)')
       AND COALESCE(ie.statusdescription, '') != 'Rewritten'
-      AND COALESCE(CAST(ie.totalamount AS FLOAT64), CAST(ie.amount AS FLOAT64)) IS NOT NULL
+      AND ie.amount IS NOT NULL
+      AND LOWER(ie.amountuom) IN ('ml', 'l')
       AND NOT REGEXP_CONTAINS(LOWER(COALESCE(di.label, '')), r'irrigant|lock')
 ),
 fluid_agg AS (
@@ -814,22 +842,22 @@ fluid_agg AS (
         index_stay_id,
         ROUND(SUM(
             CASE
-                WHEN event_seconds > 0 THEN total_amount * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, icu_intime), SECOND), 0) / event_seconds
-                WHEN starttime BETWEEN icu_intime AND icu_outtime THEN total_amount
+                WHEN event_seconds > 0 THEN infused_ml * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, icu_intime), SECOND), 0) / event_seconds
+                WHEN starttime BETWEEN icu_intime AND icu_outtime THEN infused_ml
                 ELSE 0
             END
         ), 2) AS fluid_input_total_icu,
         ROUND(SUM(
             CASE
-                WHEN event_seconds > 0 THEN total_amount * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, window_start_24h), SECOND), 0) / event_seconds
-                WHEN starttime BETWEEN window_start_24h AND icu_outtime THEN total_amount
+                WHEN event_seconds > 0 THEN infused_ml * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, window_start_24h), SECOND), 0) / event_seconds
+                WHEN starttime BETWEEN window_start_24h AND icu_outtime THEN infused_ml
                 ELSE 0
             END
         ), 2) AS fluid_input_total_24h,
         ROUND(SUM(
             CASE
-                WHEN event_seconds > 0 THEN total_amount * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, window_start_48h), SECOND), 0) / event_seconds
-                WHEN starttime BETWEEN window_start_48h AND icu_outtime THEN total_amount
+                WHEN event_seconds > 0 THEN infused_ml * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, window_start_48h), SECOND), 0) / event_seconds
+                WHEN starttime BETWEEN window_start_48h AND icu_outtime THEN infused_ml
                 ELSE 0
             END
         ), 2) AS fluid_input_total_48h,
@@ -862,7 +890,7 @@ urine_agg AS (
         COUNTIF(u.charttime BETWEEN c.window_start_48h AND c.icu_outtime AND u.urineoutput IS NOT NULL) AS urine_output_count_48h,
         CASE WHEN COUNTIF(u.charttime BETWEEN c.window_start_24h AND c.icu_outtime AND u.urineoutput IS NOT NULL) > 0 THEN 1 ELSE 0 END AS urine_output_measured_flag_24h,
         CASE WHEN COUNTIF(u.charttime BETWEEN c.window_start_48h AND c.icu_outtime AND u.urineoutput IS NOT NULL) > 0 THEN 1 ELSE 0 END AS urine_output_measured_flag_48h,
-        {last_value_expr('u.urineoutput IS NOT NULL', 'u.charttime', 'u.urineoutput')} AS urine_output_last_value,
+        {last_value_expr("u.urineoutput IS NOT NULL", "u.charttime", "u.urineoutput")} AS urine_output_last_value,
         MAX(u.charttime) AS urine_output_last_charttime
     FROM cohort_windows AS c
     LEFT JOIN `{DATASET_DERIVED}.urine_output` AS u
@@ -876,9 +904,9 @@ urine_rate_agg AS (
         c.subject_id,
         c.hadm_id,
         c.index_stay_id,
-        {last_value_expr('r.charttime BETWEEN c.window_start_24h AND c.icu_outtime AND r.urineoutput_6hr IS NOT NULL', 'r.charttime', 'r.urineoutput_6hr')} AS urine_output_6hr_roll_last,
-        {last_value_expr('r.charttime BETWEEN c.window_start_24h AND c.icu_outtime AND r.urineoutput_12hr IS NOT NULL', 'r.charttime', 'r.urineoutput_12hr')} AS urine_output_12hr_roll_last,
-        {last_value_expr('r.charttime BETWEEN c.window_start_24h AND c.icu_outtime AND r.urineoutput_24hr IS NOT NULL', 'r.charttime', 'r.urineoutput_24hr')} AS urine_output_24hr_roll_last
+        {last_value_expr("r.charttime BETWEEN c.window_start_24h AND c.icu_outtime AND r.urineoutput_6hr IS NOT NULL", "r.charttime", "r.urineoutput_6hr")} AS urine_output_6hr_roll_last,
+        {last_value_expr("r.charttime BETWEEN c.window_start_24h AND c.icu_outtime AND r.urineoutput_12hr IS NOT NULL", "r.charttime", "r.urineoutput_12hr")} AS urine_output_12hr_roll_last,
+        {last_value_expr("r.charttime BETWEEN c.window_start_24h AND c.icu_outtime AND r.urineoutput_24hr IS NOT NULL", "r.charttime", "r.urineoutput_24hr")} AS urine_output_24hr_roll_last
     FROM cohort_windows AS c
     LEFT JOIN `{DATASET_DERIVED}.urine_output_rate` AS r
       ON c.index_stay_id = r.stay_id
@@ -961,7 +989,7 @@ rrt_agg AS (
         MAX(CASE WHEN r.charttime BETWEEN c.icu_intime AND c.icu_outtime AND r.dialysis_present = 1 THEN 1 ELSE 0 END) AS rrt_present_ever_during_icu,
         MAX(CASE WHEN r.charttime BETWEEN c.window_start_24h AND c.icu_outtime AND r.dialysis_active = 1 THEN 1 ELSE 0 END) AS rrt_active_any_24h,
         MAX(CASE WHEN r.charttime BETWEEN c.window_start_48h AND c.icu_outtime AND r.dialysis_active = 1 THEN 1 ELSE 0 END) AS rrt_active_any_48h,
-        {last_value_expr('r.charttime BETWEEN c.window_start_48h AND c.icu_outtime AND r.dialysis_present IS NOT NULL', 'r.charttime', 'r.dialysis_present')} AS rrt_present_last_48h_numeric
+        {last_value_expr("r.charttime BETWEEN c.window_start_48h AND c.icu_outtime AND r.dialysis_present IS NOT NULL", "r.charttime", "r.dialysis_present")} AS rrt_present_last_48h_numeric
     FROM cohort_windows AS c
     LEFT JOIN `{DATASET_DERIVED}.rrt` AS r
       ON c.index_stay_id = r.stay_id
@@ -1051,6 +1079,7 @@ SELECT
     l.hours_to_next_icu,
     l.has_next_icu_stay,
     l.readmission_72h,
+    l.label_definition,
     l.discharged_within_72h_flag,
     l.death_within_72h_after_icu_flag AS death_within_72h_after_icu_flag_label,
     l.observation_issue_flag,
@@ -1086,7 +1115,7 @@ ORDER BY hadm_id, index_stay_id
 """.strip()
 
 
-def write_sql_files() -> Dict[str, str]:
+def write_sql_files() -> dict[str, str]:
     sql_map = {
         "cohort": build_cohort_sql(),
         "label": build_label_sql(),
@@ -1144,18 +1173,26 @@ def save_csv(df: pd.DataFrame, path: Path) -> None:
     df.to_csv(path, index=False, encoding="utf-8-sig")
 
 
-def assert_unique_keys(df: pd.DataFrame, keys: List[str], name: str) -> None:
+def assert_unique_keys(df: pd.DataFrame, keys: list[str], name: str) -> None:
     duplicate_count = int(df.duplicated(subset=keys).sum())
     if duplicate_count:
         raise ValueError(f"{name}: duplicate key rows detected ({duplicate_count})")
 
 
-def build_query_runs(sql_map: Dict[str, str]) -> List[Dict[str, object]]:
+def build_query_runs(sql_map: dict[str, str]) -> list[dict[str, object]]:
     return [
         {"name": "cohort_base", "sql": sql_map["cohort"], "csv": COHORT_CSV},
         {"name": "icu_readmission_label_72h", "sql": sql_map["label"], "csv": LABEL_CSV},
-        {"name": "discharge_window_vitals_24h", "sql": sql_map["vitals_24h"], "csv": VITALS_24H_CSV},
-        {"name": "discharge_window_vitals_48h", "sql": sql_map["vitals_48h"], "csv": VITALS_48H_CSV},
+        {
+            "name": "discharge_window_vitals_24h",
+            "sql": sql_map["vitals_24h"],
+            "csv": VITALS_24H_CSV,
+        },
+        {
+            "name": "discharge_window_vitals_48h",
+            "sql": sql_map["vitals_48h"],
+            "csv": VITALS_48H_CSV,
+        },
         {"name": "discharge_window_labs_24h", "sql": sql_map["labs_24h"], "csv": LABS_24H_CSV},
         {"name": "discharge_window_labs_48h", "sql": sql_map["labs_48h"], "csv": LABS_48H_CSV},
         {"name": "discharge_window_sofa", "sql": sql_map["sofa"], "csv": SOFA_CSV},
@@ -1163,10 +1200,16 @@ def build_query_runs(sql_map: Dict[str, str]) -> List[Dict[str, object]]:
     ]
 
 
-def merge_feature_tables(tables: Dict[str, pd.DataFrame]) -> pd.DataFrame:
+def merge_feature_tables(tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
     label_df = tables["icu_readmission_label_72h"].copy()
     cohort_df = tables["cohort_base"].copy()
-    model_df = cohort_df.merge(label_df, on=KEY_COLS, how="left", suffixes=("", "_label"))
+    model_df = cohort_df.merge(
+        label_df,
+        on=KEY_COLS,
+        how="left",
+        suffixes=("", "_label"),
+        validate="one_to_one",
+    )
     model_df = model_df[model_df["readmission_72h"].notna()].copy()
     model_df["readmission_72h"] = model_df["readmission_72h"].astype(int)
 
@@ -1186,27 +1229,25 @@ def merge_feature_tables(tables: Dict[str, pd.DataFrame]) -> pd.DataFrame:
         ]
         if drop_cols:
             feature_df = feature_df.drop(columns=drop_cols)
-        model_df = model_df.merge(feature_df, on=KEY_COLS, how="left")
+        model_df = model_df.merge(
+            feature_df,
+            on=KEY_COLS,
+            how="left",
+            validate="one_to_one",
+        )
 
     assert_unique_keys(model_df, KEY_COLS, "modeling_table")
     return model_df
 
 
 def build_subset_tables(treatment_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    urine_cols = KEY_COLS + [
-        col for col in treatment_df.columns if col.startswith("urine_output_")
-    ]
+    urine_cols = KEY_COLS + [col for col in treatment_df.columns if col.startswith("urine_output_")]
     urine_df = treatment_df[urine_cols].copy()
 
     vent_cols = KEY_COLS + [
         col
         for col in treatment_df.columns
-        if (
-            col.startswith("invasive_vent_")
-            or col.startswith("noninvasive_support_")
-            or col.startswith("vasopressor_")
-            or col.startswith("rrt_")
-        )
+        if col.startswith(("invasive_vent_", "noninvasive_support_", "vasopressor_", "rrt_"))
     ]
     vent_df = treatment_df[vent_cols].copy()
     return urine_df, vent_df
@@ -1256,7 +1297,7 @@ def build_label_distribution(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def build_extraction_log(records: List[Dict[str, object]]) -> str:
+def build_extraction_log(records: list[dict[str, object]]) -> str:
     lines = [
         "# Extraction Log",
         "",
@@ -1289,8 +1330,8 @@ def main() -> None:
     if validation_df.empty or int(validation_df.iloc[0]["ok"]) != 1:
         raise RuntimeError("BigQuery access check failed")
 
-    records: List[Dict[str, object]] = []
-    tables: Dict[str, pd.DataFrame] = {}
+    records: list[dict[str, object]] = []
+    tables: dict[str, pd.DataFrame] = {}
 
     for query_spec in build_query_runs(sql_map):
         dry_bytes = run_dry_query(client, query_spec["sql"])

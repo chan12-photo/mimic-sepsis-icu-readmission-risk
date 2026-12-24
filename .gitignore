@@ -1,5 +1,6 @@
 # macOS / editor noise
 .DS_Store
+.ruff_cache/
 .idea/
 .vscode/
 __pycache__/
@@ -13,6 +14,7 @@ venv/
 !.env.example
 
 # Credentialed or patient-level data must stay local
+*.ipynb
 *.zip
 *.csv
 *.parquet
