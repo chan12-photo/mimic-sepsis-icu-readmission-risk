@@ -54,6 +54,15 @@ Nearly all features come from the 24 hours before ICU discharge. Two can be earl
 
 Interval treatments such as fluids, vasopressors, and ventilation are cut at the discharge time.
 
+### Age and fluid corrections
+
+The extraction SQL up to commit `c5694f0` defined two inputs incorrectly:
+
+- **Age.** It used `patients.anchor_age`, the age in `anchor_year`, as the age at admission. Patients admitted in later years were recorded as too young, and the adult filter used the same value. Age is now `anchor_age + admission year - anchor_year`, following the MIMIC-IV [age concept](https://github.com/MIT-LCP/mimic-code/blob/main/mimic-iv/concepts/demographics/age.sql).
+- **Fluid input.** It summed `inputevents.totalamount`, the volume of the bag, instead of `amount`, the volume given in that row. Each rate change adds a row that repeats the bag volume, so a 1,000 mL bag with two rate changes counted as 3,000 mL. The query now sums `amount`, converts litres to millilitres, and skips additives in non-volume units ([column definitions](https://mimic.mit.edu/docs/iv/modules/icu/inputevents.html)).
+
+Both `age` and `fluid_input_total_24h` are model features. The published schema summary lists 73 distinct ages, which is consistent with uncorrected `anchor_age` values (18 to 89, and 91). The team results should therefore be read as using the earlier definitions. The size and direction of the effect on the metrics are unknown without a new authorized extraction.
+
 ## Validation
 
 `src/models/run_marker_aware.py` uses `StratifiedGroupKFold(subject_id)` with 5 folds. Imputation (median, with missing indicators) and scaling are fit inside each fold. XGBoost's `scale_pos_weight` is also computed from each outer training fold. The sigmoid calibration folds for calibrated models are constructed inside each outer training fold and keep each `subject_id` together. The public entry point fails if `subject_id` is missing rather than silently switching to row-level validation.
@@ -78,4 +87,4 @@ All diagnostics are exploratory and reuse the available cohort. An independently
 
 ## Software verification
 
-Tests fit all four models on generated synthetic rows, run next-stay join/ranking logic in SQLite with a substituted table name, exercise temporal boundary cases, and inspect aggregate outputs. They do not query BigQuery, read credentialed files, or reproduce the reported clinical results. BigQuery service execution and corrected-cohort performance remain unverified.
+Tests fit all four models on generated synthetic rows, run the next-stay, cohort-age, and fluid-volume SQL in SQLite with substituted table and date functions, exercise temporal boundary cases, and inspect aggregate outputs. They do not query BigQuery, read credentialed files, or reproduce the reported clinical results. BigQuery service execution and corrected-cohort performance remain unverified.

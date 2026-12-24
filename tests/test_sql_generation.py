@@ -1,9 +1,12 @@
+import re
 import sqlite3
 import unittest
 
 import pandas as pd
 
 from src.data.extract_bigquery_mimic import (
+    DATASET_DERIVED,
+    DATASET_HOSP,
     DATASET_ICU,
     build_cohort_sql,
     build_label_sql,
@@ -70,6 +73,120 @@ class SqlGenerationTests(unittest.TestCase):
                                ? AS next_icu_intime
                     ) AS n"""
                     self.assertEqual(db.execute(query, values).fetchone()[0], expected)
+
+    def test_age_is_computed_at_admission(self) -> None:
+        # anchor_age is the age in anchor_year, not at each admission.
+        sql = build_cohort_sql()
+        for dataset, table in (
+            (DATASET_DERIVED, "sepsis3"),
+            (DATASET_ICU, "icustays"),
+            (DATASET_HOSP, "admissions"),
+            (DATASET_HOSP, "patients"),
+        ):
+            sql = sql.replace(f"`{dataset}.{table}`", table)
+        sql = sql.replace(
+            "EXTRACT(YEAR FROM a.admittime)", "CAST(strftime('%Y', a.admittime) AS INTEGER)"
+        )
+        sql = re.sub(
+            r"DATETIME_ADD\(([\w.]+), INTERVAL 72 HOUR\)", r"datetime(\1, '+72 hours')", sql
+        )
+        sql = sql.replace(", MINUTE)", ")")
+        with sqlite3.connect(":memory:") as db:
+            db.create_function("DATETIME_DIFF", 2, lambda end, start: 0)
+            db.executescript("""
+                CREATE TABLE sepsis3 (subject_id, stay_id, antibiotic_time, culture_time,
+                    suspected_infection_time, sofa_time, sofa_score, respiration, coagulation,
+                    liver, cardiovascular, cns, renal, sepsis3);
+                CREATE TABLE icustays (hadm_id, stay_id, intime, outtime, first_careunit,
+                    last_careunit, los);
+                CREATE TABLE admissions (hadm_id, admittime, dischtime, deathtime,
+                    hospital_expire_flag, race, admission_type, admission_location,
+                    discharge_location);
+                CREATE TABLE patients (subject_id, gender, anchor_age, anchor_year);
+            """)
+            # subject, anchor_age, anchor_year, admission year
+            for subject, age, anchor, year in [
+                (1, 60, 2153, 2153),
+                (2, 60, 2153, 2156),
+                (3, 17, 2150, 2151),
+                (4, 17, 2150, 2150),
+            ]:
+                day = f"{year}-03-0"
+                db.execute("INSERT INTO patients VALUES (?, 'F', ?, ?)", (subject, age, anchor))
+                db.execute(
+                    "INSERT INTO sepsis3 (subject_id, stay_id, sepsis3) VALUES (?, ?, 1)",
+                    (subject, subject),
+                )
+                db.execute(
+                    "INSERT INTO icustays (hadm_id, stay_id, intime, outtime) VALUES (?, ?, ?, ?)",
+                    (subject, subject, f"{day}1 00:00:00", f"{day}3 00:00:00"),
+                )
+                db.execute(
+                    "INSERT INTO admissions (hadm_id, admittime) VALUES (?, ?)",
+                    (subject, f"{day}1 00:00:00"),
+                )
+            result = db.execute(f"SELECT subject_id, age FROM ({sql}) ORDER BY 1").fetchall()
+        self.assertEqual(result, [(1, 60), (2, 63), (3, 18)])
+
+    def test_fluid_input_sums_infused_volume_not_bag_size(self) -> None:
+        sql = build_treatment_sql()
+        ctes = sql[sql.index("fluid_raw AS (") : sql.index("urine_agg AS (")].rstrip().rstrip(",")
+        for table in ("inputevents", "d_items"):
+            ctes = ctes.replace(f"`{DATASET_ICU}.{table}`", table)
+        ctes = ctes.replace(", SECOND)", ")").replace(" r'", " '")
+
+        class CountIf:
+            def __init__(self) -> None:
+                self.count = 0
+
+            def step(self, value) -> None:
+                self.count += bool(value)
+
+            def finalize(self) -> int:
+                return self.count
+
+        hour = 3600
+        # stay, start hour, end hour, amount, unit, bag total; discharge is at hour 24.
+        events = [
+            # One 1,000 mL bag with two rate changes: every row repeats the bag total.
+            (1, 1, 2, 300, "ml", 1000),
+            (1, 2, 3, 400, "ml", 1000),
+            (1, 3, 4, 300, "ml", 1000),
+            # Half of the infused volume runs after discharge; the bag was not finished.
+            (2, 23, 25, 600, "ml", 1000),
+            # Litres are converted; an additive in mEq is not a volume.
+            (3, 1, 2, 0.5, "L", 500),
+            (3, 1, 2, 20, "mEq", 500),
+        ]
+        with sqlite3.connect(":memory:") as db:
+            db.create_function("GREATEST", 2, max)
+            db.create_function("LEAST", 2, min)
+            db.create_function("DATETIME_DIFF", 2, lambda end, start: end - start)
+            db.create_function(
+                "REGEXP_CONTAINS", 2, lambda text, pattern: bool(re.search(pattern, text))
+            )
+            db.create_aggregate("COUNTIF", 1, CountIf)
+            db.executescript("""
+                CREATE TABLE cohort_windows (subject_id, hadm_id, index_stay_id, icu_intime,
+                    icu_outtime, window_start_24h, window_start_48h);
+                CREATE TABLE inputevents (stay_id, itemid, starttime, endtime, amount, amountuom,
+                    totalamount, ordercategoryname, statusdescription);
+                CREATE TABLE d_items (itemid, label);
+            """)
+            db.executemany(
+                "INSERT INTO cohort_windows VALUES (?, ?, ?, 0, ?, 0, 0)",
+                [(stay, stay, stay, 24 * hour) for stay in (1, 2, 3)],
+            )
+            db.executemany(
+                "INSERT INTO inputevents VALUES "
+                "(?, 1, ?, ?, ?, ?, ?, '02-Fluids (Crystalloids)', 'FinishedRunning')",
+                [(s, a * hour, b * hour, amt, uom, bag) for s, a, b, amt, uom, bag in events],
+            )
+            result = db.execute(
+                f"WITH {ctes} SELECT index_stay_id, fluid_input_total_24h "
+                "FROM fluid_agg ORDER BY index_stay_id"
+            ).fetchall()
+        self.assertEqual(result, [(1, 1000.0), (2, 300.0), (3, 500.0)])
 
     def test_all_public_query_builders_produce_complete_runs(self) -> None:
         sql_map = {

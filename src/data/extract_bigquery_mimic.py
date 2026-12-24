@@ -219,7 +219,7 @@ cohort AS (
         sf.index_stay_id AS stay_id,
         sf.index_stay_id,
         p.gender,
-        p.anchor_age AS age,
+        p.anchor_age + EXTRACT(YEAR FROM a.admittime) - p.anchor_year AS age,
         a.admittime,
         a.dischtime,
         a.deathtime,
@@ -266,7 +266,7 @@ cohort AS (
       ON sf.subject_id = p.subject_id
     WHERE sf.icu_seq_in_hadm = 1
       AND sf.index_icu_outtime IS NOT NULL
-      AND p.anchor_age >= 18
+      AND p.anchor_age + EXTRACT(YEAR FROM a.admittime) - p.anchor_year >= 18
 )
 """.strip()
 
@@ -818,7 +818,9 @@ fluid_raw AS (
         c.icu_outtime,
         c.window_start_24h,
         c.window_start_48h,
-        COALESCE(CAST(ie.totalamount AS FLOAT64), CAST(ie.amount AS FLOAT64)) AS total_amount,
+        -- amount is the volume infused in this row; totalamount is the bag size and
+        -- repeats on every rate change. Additives in non-volume units are excluded.
+        CAST(ie.amount AS FLOAT64) * CASE LOWER(ie.amountuom) WHEN 'l' THEN 1000 ELSE 1 END AS infused_ml,
         GREATEST(DATETIME_DIFF(COALESCE(ie.endtime, ie.starttime), ie.starttime, SECOND), 0) AS event_seconds
     FROM cohort_windows AS c
     JOIN `{DATASET_ICU}.inputevents` AS ie
@@ -829,7 +831,8 @@ fluid_raw AS (
       AND COALESCE(ie.endtime, ie.starttime) >= c.icu_intime
       AND ie.ordercategoryname IN ('02-Fluids (Crystalloids)', '03-IV Fluid Bolus', '04-Fluids (Colloids)')
       AND COALESCE(ie.statusdescription, '') != 'Rewritten'
-      AND COALESCE(CAST(ie.totalamount AS FLOAT64), CAST(ie.amount AS FLOAT64)) IS NOT NULL
+      AND ie.amount IS NOT NULL
+      AND LOWER(ie.amountuom) IN ('ml', 'l')
       AND NOT REGEXP_CONTAINS(LOWER(COALESCE(di.label, '')), r'irrigant|lock')
 ),
 fluid_agg AS (
@@ -839,22 +842,22 @@ fluid_agg AS (
         index_stay_id,
         ROUND(SUM(
             CASE
-                WHEN event_seconds > 0 THEN total_amount * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, icu_intime), SECOND), 0) / event_seconds
-                WHEN starttime BETWEEN icu_intime AND icu_outtime THEN total_amount
+                WHEN event_seconds > 0 THEN infused_ml * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, icu_intime), SECOND), 0) / event_seconds
+                WHEN starttime BETWEEN icu_intime AND icu_outtime THEN infused_ml
                 ELSE 0
             END
         ), 2) AS fluid_input_total_icu,
         ROUND(SUM(
             CASE
-                WHEN event_seconds > 0 THEN total_amount * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, window_start_24h), SECOND), 0) / event_seconds
-                WHEN starttime BETWEEN window_start_24h AND icu_outtime THEN total_amount
+                WHEN event_seconds > 0 THEN infused_ml * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, window_start_24h), SECOND), 0) / event_seconds
+                WHEN starttime BETWEEN window_start_24h AND icu_outtime THEN infused_ml
                 ELSE 0
             END
         ), 2) AS fluid_input_total_24h,
         ROUND(SUM(
             CASE
-                WHEN event_seconds > 0 THEN total_amount * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, window_start_48h), SECOND), 0) / event_seconds
-                WHEN starttime BETWEEN window_start_48h AND icu_outtime THEN total_amount
+                WHEN event_seconds > 0 THEN infused_ml * GREATEST(DATETIME_DIFF(LEAST(endtime, icu_outtime), GREATEST(starttime, window_start_48h), SECOND), 0) / event_seconds
+                WHEN starttime BETWEEN window_start_48h AND icu_outtime THEN infused_ml
                 ELSE 0
             END
         ), 2) AS fluid_input_total_48h,
