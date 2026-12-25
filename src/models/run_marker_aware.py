@@ -2,9 +2,10 @@
 
 Reads the modeling table written by src/data/extract_bigquery_mimic.py, builds the 115-feature
 set (58 baseline + 57 marker features), compares logistic regression, a calibrated ridge
-classifier, XGBoost, and calibrated logistic regression with patient-grouped 5-fold CV, and writes
-aggregate tables and figures under outputs/ (git-ignored). "EXP1-1" in output names is the
-experiment ID used in the course project.
+classifier, XGBoost, and calibrated logistic regression with patient-grouped 5-fold CV against a
+two-variable reference, adds patient-level bootstrap intervals, and writes aggregate tables and
+figures under outputs/ (git-ignored). "EXP1-1" in output names is the experiment ID used in the
+course project.
 """
 
 from __future__ import annotations
@@ -45,6 +46,9 @@ SEED = 20260512
 N_SPLITS = 5
 LABEL_COL = "readmission_or_death_72h"
 GROUP_COL = "subject_id"
+N_BOOT = 1000
+# Two bedside variables. If 115 features do not beat this, they add no ranking value.
+SIMPLE_FEATURES = ["age", "sofa_total_last_24h"]
 
 # Outcome / metadata columns that must NEVER enter feature matrix.
 LEAKAGE_COLUMNS = {
@@ -817,6 +821,69 @@ def cross_validate(
     }
 
 
+INTERVAL_METRICS = {"auroc": roc_auc_score, "auprc": average_precision_score}
+
+
+def bootstrap_intervals(
+    y: np.ndarray,
+    scores: dict[str, np.ndarray],
+    groups: np.ndarray,
+    reference: str,
+    n_boot: int = 1000,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """95% percentile intervals per model, and for the paired difference from the reference.
+
+    Resamples patients, not rows, because one patient can have several ICU stays. Models are not
+    refitted, so the intervals cover sampling of patients and leave out training variability.
+    """
+    y = np.asarray(y).astype(int)
+    if reference not in scores:
+        raise ValueError(f"Unknown reference model: {reference}")
+    if any(len(s) != len(y) for s in scores.values()) or len(groups) != len(y):
+        raise ValueError("Labels, scores and groups must have the same length")
+    if len(np.unique(y)) != 2:
+        raise ValueError("Both outcome classes are required")
+    _, patient = np.unique(np.asarray(groups), return_inverse=True)
+    n_patients = patient.max() + 1
+    rng = np.random.default_rng(seed)
+
+    point = {(m, k): f(y, s) for m, s in scores.items() for k, f in INTERVAL_METRICS.items()}
+    draws = {key: [] for key in point}
+    while len(draws[reference, "auroc"]) < n_boot:
+        weight = np.bincount(rng.integers(n_patients, size=n_patients), minlength=n_patients)[
+            patient
+        ]
+        if len(np.unique(y[weight > 0])) != 2:
+            continue
+        for (model, metric), values in draws.items():
+            values.append(INTERVAL_METRICS[metric](y, scores[model], sample_weight=weight))
+
+    rows = []
+    for (model, metric), estimate in point.items():
+        values = np.asarray(draws[model, metric])
+        gap = values - np.asarray(draws[reference, metric])
+        lower, upper = np.quantile(values, [0.025, 0.975])
+        gap_lower, gap_upper = np.quantile(gap, [0.025, 0.975])
+        rows.append(
+            {
+                "model_name": model,
+                "metric": metric,
+                "estimate": estimate,
+                "lower_95": lower,
+                "upper_95": upper,
+                "reference": reference,
+                "difference": estimate - point[reference, metric],
+                "difference_lower_95": gap_lower,
+                "difference_upper_95": gap_upper,
+                "n_rows": len(y),
+                "n_patients": n_patients,
+                "n_boot": n_boot,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 # ---------------------------------------------------------------------------
 # Plots
 # ---------------------------------------------------------------------------
@@ -1009,7 +1076,7 @@ def fig_marker_expansion(feat_df: pd.DataFrame) -> None:
 def fig_model_comparison(results_df: pd.DataFrame) -> None:
     _fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     names = results_df["model_name"].tolist()
-    palette = ["#5B9BD5", "#70AD47", "#ED7D31", "#7030A0"]
+    palette = ["#5B9BD5", "#70AD47", "#ED7D31", "#7030A0", "#A5A5A5"]
     colors = palette[: len(names)]
     axes[0].bar(
         names, results_df["auroc_mean"], yerr=results_df["auroc_std"], color=colors, capsize=4
@@ -1248,12 +1315,43 @@ def main() -> dict[str, Any]:
     )
     print(f"  CalLR AUROC={cal_res['auroc_mean']:.3f} AUPRC={cal_res['auprc_mean']:.3f}")
 
-    all_results = [lr_res, ridge_res, xgb_res, cal_res]
+    simple_res = cross_validate(
+        X[SIMPLE_FEATURES],
+        y,
+        make_calibrated_lr,
+        "Age + SOFA (reference)",
+        groups,
+        outer_splits,
+        calibration=True,
+    )
+    print(f"  Ref   AUROC={simple_res['auroc_mean']:.3f} AUPRC={simple_res['auprc_mean']:.3f}")
+
+    all_results = [lr_res, ridge_res, xgb_res, cal_res, simple_res]
     results_df = pd.DataFrame(
         [{k: v for k, v in r.items() if k not in {"oof_prob", "fold_metrics"}} for r in all_results]
     )
     results_df.to_csv(TABLES_DIR / "exp1_1_model_results.csv", index=False)
     print("  saved model results: outputs/tables/exp1_1_model_results.csv")
+
+    # Intervals on the pooled OOF predictions, for all rows and for rows whose 72-hour outcome was
+    # observable: an event was recorded, or the patient was still in hospital after 72 hours.
+    followed = (y == 1) | (df_raw["discharged_within_72h_flag"] == 0)
+    interval_tables = []
+    for name, mask in (("all_rows", y >= 0), ("observed_72h", followed)):
+        table = bootstrap_intervals(
+            y[mask].to_numpy(),
+            {r["model_name"]: r["oof_prob"][mask.to_numpy()] for r in all_results},
+            groups[mask.to_numpy()].to_numpy(),
+            reference=simple_res["model_name"],
+            n_boot=N_BOOT,
+            seed=SEED,
+        )
+        table.insert(0, "analysis_set", name)
+        table["prevalence"] = float(y[mask].mean())
+        interval_tables.append(table)
+    pd.concat(interval_tables, ignore_index=True).to_csv(
+        TABLES_DIR / "exp1_1_bootstrap_intervals.csv", index=False
+    )
 
     # Calibration summary
     cal_summary_rows = []
@@ -1351,6 +1449,9 @@ def main() -> dict[str, Any]:
         "ridge": {k: ridge_res[k] for k in ridge_res if k not in {"oof_prob", "fold_metrics"}},
         "xgb": {k: xgb_res[k] for k in xgb_res if k not in {"oof_prob", "fold_metrics"}},
         "calibrated_lr": {k: cal_res[k] for k in cal_res if k not in {"oof_prob", "fold_metrics"}},
+        "simple_reference": {
+            k: simple_res[k] for k in simple_res if k not in {"oof_prob", "fold_metrics"}
+        },
         "primary_model": primary["model_name"],
         "label_definitions": (
             sorted(df_raw["label_definition"].dropna().unique().tolist())

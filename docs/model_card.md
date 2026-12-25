@@ -31,6 +31,7 @@ Stratified 5-fold CV on 26,902 index discharges (prevalence 8.20%). Calibrated l
 - High-missingness labs can encode selective measurement rather than only physiology.
 - XGBoost class weighting is computed within each outer training fold to avoid using validation prevalence.
 - The reported results predate corrections to age at admission and fluid input (see `methodology.md`); their effect on performance has not been measured.
+- The team run had no simple reference model and no confidence intervals. The current code produces both, but it has not been run on real data.
 - MIMIC-IV is retrospective and deidentified; results do not establish prospective clinical utility.
 - Feature choices were informed by historical team EDA. Fixing the list in this script does not establish independence from the evaluated data.
 - Threshold and calibration-bin outputs are exploratory OOF diagnostics, not prospective operating rules.
